@@ -1,0 +1,585 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Midi2Vidi2</title>
+<style>
+  :root { --bg: #16181d; --panel: #1f2229; --line: #2e323c; --text: #e6e6e6; --muted: #8b90a0; --accent: #4f8cff; --bad: #ff6b6b; --good: #5fd38d; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.4 system-ui, sans-serif; background: var(--bg); color: var(--text); }
+  header { padding: 12px 20px; border-bottom: 1px solid var(--line); display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+  header h1 { font-size: 18px; margin: 0 12px 0 0; }
+  main { display: grid; grid-template-columns: minmax(440px, 1fr) minmax(440px, 1fr); gap: 16px; padding: 16px 20px; }
+  @media (max-width: 1000px) { main { grid-template-columns: 1fr; } }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; margin-bottom: 16px; }
+  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin: 0 0 10px; }
+  input, select, button { font: inherit; color: inherit; background: #14161b; border: 1px solid var(--line); border-radius: 5px; padding: 4px 6px; }
+  input[type=number] { width: 72px; }
+  input.invalid { border-color: var(--bad); }
+  button { cursor: pointer; padding: 6px 12px; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button:disabled { opacity: .5; cursor: default; }
+  table { width: 100%; border-collapse: collapse; }
+  th { text-align: left; font-weight: normal; color: var(--muted); font-size: 12px; padding: 4px; }
+  td { padding: 4px; border-top: 1px solid var(--line); }
+  tr.empty td { color: var(--muted); }
+  .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; }
+  .grid { display: grid; grid-template-columns: auto 1fr; gap: 8px 12px; align-items: center; }
+  .hint { color: var(--muted); font-size: 12px; }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 10px; }
+  canvas { width: 100%; height: 180px; display: block; background: #111318; border-radius: 5px; cursor: pointer; touch-action: none; }
+  video { width: 100%; background: #000; border-radius: 5px; display: block; margin-top: 12px; }
+  pre#log { max-height: 240px; overflow: auto; background: #111318; padding: 8px; border-radius: 5px; font-size: 12px; margin: 8px 0 0; white-space: pre-wrap; }
+  details summary { cursor: pointer; color: var(--muted); margin-top: 10px; }
+  code { background: #14161b; padding: 0 4px; border-radius: 3px; }
+  .status-running { color: var(--accent); }
+  .status-failed { color: var(--bad); }
+  .status-done { color: var(--good); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Midi2Vidi2</h1>
+  <label>MIDI file <select id="midiSelect"></select></label>
+  <button id="uploadButton">Add MIDI file…</button>
+  <input id="uploadInput" type="file" accept=".mid,.midi" hidden>
+  <span id="songInfo" class="hint"></span>
+</header>
+
+<main>
+  <div>
+    <section>
+      <h2>1. Tracks</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>Use</th><th>#</th><th>Name</th><th>Notes</th><th>Range</th>
+            <th title="Extra semitones for this track, added to 'Transpose all tracks'">Transpose</th>
+            <th title="Volume in the mix of several tracks (1 = unchanged, 0.6 = 40% quieter)">Volume</th>
+            <th title="Notes to remove from this track, e.g. G3, F#2 or Bb. A name without octave removes it in every octave.">Exclude notes</th>
+          </tr>
+        </thead>
+        <tbody id="trackRows"></tbody>
+      </table>
+      <p id="hiddenTracksHint" class="hint" hidden></p>
+      <p class="hint">
+        Several tracks become a split-screen video; volume only matters then.
+        Exclude notes, e.g. <code>G3, F#</code>: a name without octave removes that note in every octave.
+        Drum tracks have no pitch and are ignored unless "Include drums" is on.
+      </p>
+    </section>
+
+    <section>
+      <h2>2. Settings</h2>
+      <div class="grid">
+        <label for="transpose">Transpose all tracks</label>
+        <span><input id="transpose" type="number" step="1"> semitones <span class="hint">(12 = one octave up)</span></span>
+
+        <label for="sampleOffset">Sample offset</label>
+        <span><input id="sampleOffset" type="number" step="0.01"> s <span class="hint">(start each recorded note later, e.g. to skip the pick attack)</span></span>
+
+        <label for="bpmOffset">Tempo change</label>
+        <span><input id="bpmOffset" type="number" step="1"> BPM <span id="bpmInfo" class="hint"></span></span>
+
+        <label for="includeDrums">Include drums</label>
+        <span><input id="includeDrums" type="checkbox"> <span class="hint">(notes on MIDI channel 10)</span></span>
+
+        <label for="outputName">Output file</label>
+        <span>output/<input id="outputName" placeholder="name of the MIDI file" style="width: 200px">.mp4</span>
+      </div>
+      <details>
+        <summary>Instrument recording</summary>
+        <div class="grid" style="margin-top: 8px">
+          <label for="videoPath">Video</label><input id="videoPath">
+          <label for="timestampsPath">Timestamps</label><input id="timestampsPath">
+          <label for="basePitch">First recorded note</label>
+          <span><input id="basePitch" type="number" step="1"> MIDI number <span class="hint">(60 = C4, 62 = D4)</span></span>
+        </div>
+      </details>
+      <div class="row"><button id="resetButton">Reset settings for this file</button></div>
+    </section>
+  </div>
+
+  <div>
+    <section>
+      <h2>3. Preview and render</h2>
+      <canvas id="timeline"></canvas>
+      <div class="row">
+        <label>Preview start <input id="previewStart" type="number" step="0.5" min="0"> s</label>
+        <span id="windowText" class="hint"></span>
+      </div>
+      <div class="hint" style="margin-top: 4px">Click or drag on the timeline to choose which 15 seconds to preview.</div>
+      <div class="row">
+        <button id="previewButton" class="primary">Preview 15 s</button>
+        <button id="renderButton">Render full video</button>
+        <button id="cancelButton" hidden>Cancel</button>
+        <span id="statusText"></span>
+      </div>
+      <video id="player" controls hidden></video>
+      <div class="row" id="resultRow" hidden>
+        <span id="resultText" class="hint"></span>
+        <button id="openFolderButton" hidden>Open output folder</button>
+      </div>
+      <details id="logDetails"><summary>Log</summary><pre id="log"></pre></details>
+    </section>
+  </div>
+</main>
+
+<script>
+const PREVIEW_SECONDS = 15;
+const DEFAULTS = {
+  transpose: 12, sampleOffset: 0.06, bpmOffset: 0, includeDrums: false, outputName: '',
+  videoPath: 'assets/notes.mp4', timestampsPath: 'assets/notesTimestamps.txt', basePitch: 62, previewStart: 0,
+};
+const GLOBAL_FIELDS = ['transpose', 'sampleOffset', 'bpmOffset', 'includeDrums', 'outputName', 'videoPath', 'timestampsPath', 'basePitch'];
+const COLORS = ['#4f8cff', '#ff9f43', '#5fd38d', '#e056fd', '#f9ca24', '#22d3ee', '#ff6b6b', '#a3a3ff'];
+const NATURAL_PITCH_CLASSES = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
+
+const $ = id => document.getElementById(id);
+const canvas = $('timeline');
+
+let song = null;        // response of /api/midi
+let settings = null;    // choices for the current MIDI file, remembered in localStorage
+let shownVersion = -1;  // last finished render whose video is shown
+let lastPreviewText = '';
+let drag = null;
+
+// ---------- helpers ----------
+
+async function api(url, options) {
+  const response = await fetch(url, options);
+  const isJson = (response.headers.get('content-type') || '').includes('json');
+  const body = isJson ? await response.json() : null;
+  if (!response.ok) throw new Error(body?.error || `${response.status} ${response.statusText}`);
+  return body;
+}
+
+function escapeHtml(text) {
+  return text.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+function formatTime(seconds) {
+  const tenths = Math.round(Math.max(0, seconds) * 10);
+  const minutes = Math.floor(tenths / 600);
+  return `${minutes}:${((tenths % 600) / 10).toFixed(1).padStart(4, '0')}`;
+}
+
+const color = index => COLORS[index % COLORS.length];
+
+/** "G3, F#, Bb2" -> [{pitchClass, octave}], or null if a note name is invalid. Same rules as the server. */
+function parseExclusions(text) {
+  const result = [];
+  for (const token of (text || '').split(/[,; ]+/).filter(Boolean)) {
+    const match = /^([A-Ga-g])(#|b)?(-?\d+)?$/.exec(token);
+    if (!match) return null;
+    let pitchClass = NATURAL_PITCH_CLASSES[match[1].toUpperCase()];
+    if (match[2] === '#') pitchClass = (pitchClass + 1) % 12;
+    if (match[2] === 'b') pitchClass = (pitchClass + 11) % 12;
+    result.push({ pitchClass, octave: match[3] === undefined ? null : Number(match[3]) });
+  }
+  return result;
+}
+
+const isExcluded = (pitch, exclusions) =>
+  exclusions.some(e => pitch % 12 === e.pitchClass && (e.octave === null || Math.floor(pitch / 12) - 1 === e.octave));
+
+// ---------- settings ----------
+
+const storageKey = path => 'midi2vidi:' + path;
+
+function loadSettings(path) {
+  let saved = {};
+  try { saved = JSON.parse(localStorage.getItem(storageKey(path))) || {}; } catch { }
+  return { ...DEFAULTS, ...saved, tracks: saved.tracks || {} };
+}
+
+function saveSettings() {
+  if (song) localStorage.setItem(storageKey(song.path), JSON.stringify(settings));
+}
+
+function trackSettings(index) {
+  return settings.tracks[index] ??= { use: false, transpose: 0, volume: 1, exclude: '' };
+}
+
+const usedTracks = () => song ? song.tracks.filter(t => t.noteCount > 0 && settings.tracks[t.index]?.use) : [];
+
+/** Factor by which the tempo change stretches the song. */
+function stretch() {
+  const bpm = song.initialBpm + settings.bpmOffset;
+  return bpm > 0 ? song.initialBpm / bpm : 1;
+}
+
+function songLength() {
+  const tracks = usedTracks().length ? usedTracks() : song.tracks;
+  let end = 0;
+  for (const track of tracks) for (const note of track.notes) end = Math.max(end, note[1]);
+  return end * stretch();
+}
+
+// ---------- loading ----------
+
+async function loadFileList(selectPath) {
+  const { midiFiles } = await api('/api/files');
+  const select = $('midiSelect');
+  select.innerHTML = '';
+  for (const file of midiFiles) select.add(new Option(file, file));
+  const wanted = selectPath || localStorage.getItem('midi2vidi:lastFile');
+  if (midiFiles.includes(wanted)) select.value = wanted;
+  await openSong(select.value);
+}
+
+async function openSong(path) {
+  if (!path) return;
+  localStorage.setItem('midi2vidi:lastFile', path);
+  settings = loadSettings(path);
+  await reloadSong(path);
+}
+
+async function reloadSong(path) {
+  try {
+    song = await api(`/api/midi?path=${encodeURIComponent(path)}&includeDrums=${settings.includeDrums}`);
+  } catch (error) {
+    song = null;
+    $('songInfo').textContent = error.message;
+    $('trackRows').innerHTML = '';
+    drawTimeline();
+    return;
+  }
+
+  if (usedTracks().length === 0) {
+    const first = song.tracks.find(t => t.noteCount > 0);
+    if (first) trackSettings(first.index).use = true;
+  }
+
+  $('songInfo').textContent = `${song.tracks.length} track(s), start tempo ${Math.round(song.initialBpm * 100) / 100} BPM`
+    + (song.tempoChanges ? `, ${song.tempoChanges} tempo change(s)` : '');
+  fillGlobalFields();
+  renderTracks();
+  updateTimeline();
+  saveSettings();
+}
+
+function fillGlobalFields() {
+  for (const key of GLOBAL_FIELDS) {
+    const input = $(key);
+    if (input.type === 'checkbox') input.checked = settings[key]; else input.value = settings[key];
+  }
+}
+
+function renderTracks() {
+  const body = $('trackRows');
+  body.innerHTML = '';
+
+  // Unnamed tracks without notes (usually tempo/settings tracks) are only counted, not listed.
+  const isHidden = track => track.noteCount === 0 && track.name === '(unnamed)';
+  const hiddenCount = song.tracks.filter(isHidden).length;
+  $('hiddenTracksHint').hidden = hiddenCount === 0;
+  $('hiddenTracksHint').textContent = hiddenCount === 1
+    ? '1 unnamed track exists which contains no notes.'
+    : `${hiddenCount} unnamed tracks exist which contain no notes.`;
+
+  for (const track of song.tracks.filter(track => !isHidden(track))) {
+    const trackSetting = trackSettings(track.index);
+    const hasNotes = track.noteCount > 0;
+    const row = document.createElement('tr');
+    if (!hasNotes) row.className = 'empty';
+    row.innerHTML = `
+      <td><input type="checkbox" data-key="use"></td>
+      <td>${track.index}</td>
+      <td><span class="swatch" style="background:${color(track.index)}"></span>${escapeHtml(track.name)}</td>
+      <td>${hasNotes ? track.noteCount : 'no notes'}</td>
+      <td>${track.range}</td>
+      <td><input type="number" step="1" data-key="transpose"></td>
+      <td><input type="number" step="0.1" min="0" data-key="volume"></td>
+      <td><input data-key="exclude" placeholder="e.g. G3, F#" style="width: 120px"></td>`;
+
+    for (const input of row.querySelectorAll('input')) {
+      const key = input.dataset.key;
+      input.disabled = !hasNotes;
+      if (input.type === 'checkbox') input.checked = hasNotes && trackSetting.use;
+      else input.value = trackSetting[key];
+      if (key === 'exclude') input.classList.toggle('invalid', parseExclusions(input.value) === null);
+
+      input.addEventListener('input', () => {
+        if (key === 'use') trackSetting.use = input.checked;
+        else if (key === 'exclude') {
+          trackSetting.exclude = input.value;
+          input.classList.toggle('invalid', parseExclusions(input.value) === null);
+        }
+        else trackSetting[key] = input.value === '' ? (key === 'volume' ? 1 : 0) : Number(input.value);
+        saveSettings();
+        updateTimeline();
+      });
+    }
+
+    body.appendChild(row);
+  }
+}
+
+// ---------- timeline ----------
+
+function setPreviewStart(seconds) {
+  const maxStart = Math.max(0, songLength() - PREVIEW_SECONDS);
+  settings.previewStart = Math.round(Math.min(Math.max(0, seconds || 0), maxStart) * 10) / 10;
+}
+
+function updateTimeline() {
+  if (song) {
+    setPreviewStart(settings.previewStart);
+    const length = songLength();
+    $('previewStart').value = settings.previewStart;
+    $('windowText').textContent = `${formatTime(settings.previewStart)} – `
+      + `${formatTime(Math.min(length, settings.previewStart + PREVIEW_SECONDS))} of ${formatTime(length)}`;
+    const newBpm = song.initialBpm + settings.bpmOffset;
+    $('bpmInfo').textContent = settings.bpmOffset === 0 ? ''
+      : newBpm > 0 ? `→ ${Math.round(newBpm * 100) / 100} BPM` : '(tempo would be 0 or less)';
+  }
+  drawTimeline();
+}
+
+function drawTimeline() {
+  const ratio = window.devicePixelRatio || 1;
+  const width = canvas.clientWidth, height = canvas.clientHeight;
+  canvas.width = width * ratio;
+  canvas.height = height * ratio;
+  const context = canvas.getContext('2d');
+  context.setTransform(ratio, 0, 0, ratio, 0, 0);
+  context.clearRect(0, 0, width, height);
+  if (!song) return;
+
+  const length = songLength();
+  if (length <= 0) return;
+  const factor = stretch();
+  const axisHeight = 18, plotHeight = height - axisHeight;
+  const tracks = usedTracks();
+
+  let low = 127, high = 0;
+  for (const track of tracks) for (const note of track.notes) { low = Math.min(low, note[2]); high = Math.max(high, note[2]); }
+  if (low > high) { low = 48; high = 84; }
+  low -= 1; high += 1;
+  const rowHeight = plotHeight / (high - low + 1);
+  const x = seconds => seconds / length * width;
+  const y = pitch => plotHeight - (pitch - low + 1) * rowHeight;
+
+  for (const track of tracks) {
+    const exclusions = parseExclusions(trackSettings(track.index).exclude) || [];
+    context.fillStyle = color(track.index);
+    for (const [start, end, pitch] of track.notes) {
+      context.globalAlpha = isExcluded(pitch, exclusions) ? 0.15 : 0.85;
+      context.fillRect(x(start * factor), y(pitch), Math.max(1, x((end - start) * factor)), Math.max(1.5, rowHeight));
+    }
+  }
+  context.globalAlpha = 1;
+
+  // Time axis
+  const step = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600].find(s => s >= length / Math.max(1, width / 70)) || 1200;
+  context.fillStyle = '#8b90a0';
+  context.font = '11px system-ui, sans-serif';
+  context.textBaseline = 'top';
+  for (let t = 0; t <= length; t += step) {
+    context.fillRect(x(t), plotHeight, 1, 4);
+    context.fillText(formatTime(t).replace(/\.\d$/, ''), x(t) + 3, plotHeight + 4);
+  }
+
+  // Preview window
+  const windowStart = x(settings.previewStart);
+  const windowEnd = x(Math.min(length, settings.previewStart + PREVIEW_SECONDS));
+  context.fillStyle = 'rgba(79, 140, 255, 0.18)';
+  context.fillRect(windowStart, 0, windowEnd - windowStart, plotHeight);
+  context.strokeStyle = '#4f8cff';
+  context.lineWidth = 2;
+  context.strokeRect(windowStart + 1, 1, Math.max(2, windowEnd - windowStart - 2), plotHeight - 2);
+}
+
+function pointerTime(event) {
+  const rect = canvas.getBoundingClientRect();
+  return (event.clientX - rect.left) / rect.width * songLength();
+}
+
+canvas.addEventListener('pointerdown', event => {
+  if (!song) return;
+  const time = pointerTime(event);
+  if (time < settings.previewStart || time > settings.previewStart + PREVIEW_SECONDS) {
+    setPreviewStart(time - PREVIEW_SECONDS / 2); // jump: center the window on the click
+  }
+  drag = { offset: time - settings.previewStart };
+  canvas.setPointerCapture(event.pointerId);
+  updateTimeline();
+});
+
+canvas.addEventListener('pointermove', event => {
+  if (!drag) return;
+  setPreviewStart(pointerTime(event) - drag.offset);
+  updateTimeline();
+});
+
+canvas.addEventListener('pointerup', () => {
+  drag = null;
+  saveSettings();
+});
+
+window.addEventListener('resize', drawTimeline);
+
+// ---------- rendering ----------
+
+async function startRender(preview) {
+  const tracks = usedTracks();
+  if (!song || tracks.length === 0) { alert('Select at least one track.'); return; }
+  for (const track of tracks) {
+    if (parseExclusions(trackSettings(track.index).exclude) === null) {
+      alert(`Track ${track.index}: unknown note in "Exclude notes". Use names like G3, F#2 or Bb.`);
+      return;
+    }
+  }
+  if (song.initialBpm + settings.bpmOffset <= 0) { alert('The tempo change makes the tempo 0 or less.'); return; }
+
+  const request = {
+    midiPath: song.path,
+    preview,
+    previewStart: settings.previewStart,
+    transpose: Math.round(settings.transpose),
+    sampleOffset: settings.sampleOffset,
+    bpmOffset: settings.bpmOffset,
+    includeDrums: settings.includeDrums,
+    outputName: settings.outputName,
+    videoPath: settings.videoPath,
+    timestampsPath: settings.timestampsPath,
+    basePitch: Math.round(settings.basePitch),
+    tracks: tracks.map(track => {
+      const s = trackSettings(track.index);
+      return { index: track.index, transpose: Math.round(s.transpose), volume: s.volume, exclude: s.exclude };
+    }),
+  };
+
+  if (preview) {
+    lastPreviewText = `Preview ${formatTime(settings.previewStart)} – `
+      + `${formatTime(Math.min(songLength(), settings.previewStart + PREVIEW_SECONDS))}. `
+      + 'Change the settings and preview again, or render the full video.';
+  }
+
+  releaseVideo();
+  try {
+    await api('/api/render', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(request) });
+  } catch (error) {
+    alert(error.message);
+  }
+  pollStatus();
+}
+
+/** Lets go of the shown video, so the server can replace or delete the file. */
+function releaseVideo() {
+  const player = $('player');
+  player.pause();
+  player.removeAttribute('src');
+  player.load();
+  player.hidden = true;
+  $('resultRow').hidden = true;
+}
+
+async function pollStatus() {
+  let status;
+  try {
+    status = await api('/api/status');
+  } catch {
+    setTimeout(pollStatus, 2000);
+    return;
+  }
+  showStatus(status);
+  if (status.state === 'running') setTimeout(pollStatus, 400);
+}
+
+function showStatus(status) {
+  const running = status.state === 'running';
+  $('previewButton').disabled = running;
+  $('renderButton').disabled = running;
+  $('cancelButton').hidden = !running;
+
+  const log = $('log');
+  const atBottom = log.scrollTop + log.clientHeight >= log.scrollHeight - 5;
+  log.textContent = status.log.join('\n');
+  if (atBottom) log.scrollTop = log.scrollHeight;
+
+  const lines = status.log.filter(line => line.trim());
+  const statusText = $('statusText');
+  statusText.className = 'status-' + status.state;
+  if (running) {
+    statusText.textContent = (status.mode === 'preview' ? 'Rendering preview… ' : 'Rendering full video… ') + (lines.at(-1) || '');
+  } else if (status.state === 'failed') {
+    statusText.textContent = lines.find(line => line.startsWith('Error:')) || lines.at(-1) || 'Failed';
+    $('logDetails').open = true;
+  } else {
+    statusText.textContent = { done: 'Done', cancelled: 'Cancelled', idle: '' }[status.state] ?? '';
+  }
+
+  if (status.state === 'done' && status.version !== shownVersion) {
+    shownVersion = status.version;
+    showVideo(status);
+  }
+}
+
+function showVideo(status) {
+  const player = $('player');
+  player.src = `/api/video/${status.mode}?v=${status.version}`;
+  player.hidden = false;
+  $('resultRow').hidden = false;
+  if (status.mode === 'preview') {
+    $('resultText').textContent = lastPreviewText || 'Preview';
+    $('openFolderButton').hidden = true;
+    player.play().catch(() => { });
+  } else {
+    $('resultText').textContent = `Saved: ${status.fullOutputPath}`;
+    $('openFolderButton').hidden = false;
+  }
+}
+
+// ---------- events ----------
+
+$('midiSelect').addEventListener('change', event => openSong(event.target.value));
+
+for (const key of GLOBAL_FIELDS) {
+  $(key).addEventListener('input', event => {
+    const input = event.target;
+    if (input.type === 'checkbox') settings[key] = input.checked;
+    else if (input.type === 'number') settings[key] = input.value === '' ? (key === 'basePitch' ? 62 : 0) : Number(input.value);
+    else settings[key] = input.value;
+    saveSettings();
+    if (key === 'includeDrums') reloadSong(song.path); else updateTimeline();
+  });
+}
+
+$('previewStart').addEventListener('change', event => {
+  setPreviewStart(Number(event.target.value));
+  saveSettings();
+  updateTimeline();
+});
+
+$('resetButton').addEventListener('click', () => {
+  if (!song) return;
+  settings = { ...DEFAULTS, tracks: {} };
+  reloadSong(song.path);
+});
+
+$('uploadButton').addEventListener('click', () => $('uploadInput').click());
+$('uploadInput').addEventListener('change', async () => {
+  const file = $('uploadInput').files[0];
+  $('uploadInput').value = '';
+  if (!file) return;
+  try {
+    const result = await api(`/api/upload?name=${encodeURIComponent(file.name)}`, { method: 'POST', body: file });
+    await loadFileList(result.path);
+  } catch (error) {
+    alert(error.message);
+  }
+});
+
+$('previewButton').addEventListener('click', () => startRender(true));
+$('renderButton').addEventListener('click', () => startRender(false));
+$('cancelButton').addEventListener('click', () => api('/api/cancel', { method: 'POST' }).catch(() => { }));
+$('openFolderButton').addEventListener('click', () => api('/api/open-output-folder', { method: 'POST' }).catch(() => { }));
+
+loadFileList().catch(error => { $('songInfo').textContent = error.message; });
+pollStatus();
+</script>
+</body>
+</html>

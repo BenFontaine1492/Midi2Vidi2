@@ -1,0 +1,511 @@
+using System.Diagnostics;
+using System.Text;
+using System.Text.RegularExpressions;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+using Midi2Vidi.Midi;
+using Midi2Vidi.Rendering;
+using Midi2Vidi.Video;
+
+namespace Midi2Vidi.Gui;
+
+/// <summary>
+/// A small local web server for the browser GUI (gui/index.html). It only listens on 127.0.0.1.
+/// </summary>
+public static class GuiServer
+{
+    public const int DefaultPort = 5180;
+    private const long MaxUploadBytes = 20 * 1024 * 1024;
+
+    public static async Task RunAsync(string projectDirectory, int port)
+    {
+        var job = new RenderJob(projectDirectory);
+
+        // Everything the render pipeline prints also goes into the log shown in the browser.
+        Console.SetOut(new LineCaptureWriter(Console.Out, job.AppendLog));
+
+        var app = BuildApp(projectDirectory, port, job);
+        try
+        {
+            await app.StartAsync();
+        }
+        catch (IOException) when (port != 0)
+        {
+            // Port taken (e.g. a second instance): let the system pick a free one.
+            await app.DisposeAsync();
+            app = BuildApp(projectDirectory, 0, job);
+            await app.StartAsync();
+        }
+
+        var url = app.Urls.First();
+        Console.WriteLine($"Midi2Vidi2 GUI running at {url}");
+        Console.WriteLine("Press Ctrl+C to stop.");
+        OpenInBrowser(url);
+
+        app.Lifetime.ApplicationStopping.Register(job.Cancel);
+        await app.WaitForShutdownAsync();
+        await app.DisposeAsync();
+    }
+
+    private static WebApplication BuildApp(string projectDirectory, int port, RenderJob job)
+    {
+        var builder = WebApplication.CreateBuilder(new WebApplicationOptions { ContentRootPath = projectDirectory });
+        builder.Logging.ClearProviders();
+        builder.WebHost.UseUrls($"http://127.0.0.1:{port}");
+        var app = builder.Build();
+
+        app.MapGet("/", () => Results.File(Path.Combine(projectDirectory, "gui", "index.html"), "text/html; charset=utf-8"));
+
+        app.MapGet("/api/files", () => Results.Ok(new { midiFiles = ListMidiFiles(projectDirectory) }));
+
+        app.MapGet("/api/midi", (string path, bool? includeDrums) => Guarded(() =>
+        {
+            var fullPath = ResolveProjectFile(path, projectDirectory);
+            var drums = includeDrums ?? false;
+            var song = MidiSong.Load(fullPath, drums);
+            return Results.Ok(new
+            {
+                path,
+                initialBpm = song.TempoMap.InitialBpm,
+                tempoChanges = song.TempoMap.TempoChangeCount,
+                tracks = song.Tracks.Select(track => new
+                {
+                    index = track.TrackIndex,
+                    name = track.Name,
+                    noteCount = track.NoteCount,
+                    range = track.NoteCount > 0
+                        ? $"{NoteNames.ToName(track.LowestPitch)}..{NoteNames.ToName(track.HighestPitch)}"
+                        : "",
+                    channels = track.Channels,
+                    // [start, end, pitch] per note, in seconds of the original tempo.
+                    notes = song.Extractor.ExtractNotes(track.TrackIndex, drums)
+                        .Select(note => new[] { Math.Round(note.StartSeconds, 4), Math.Round(note.EndSeconds, 4), note.Pitch }),
+                }),
+            });
+        }));
+
+        app.MapPost("/api/upload", async (HttpRequest request, string name) =>
+        {
+            var fileName = SanitizeFileName(Path.GetFileNameWithoutExtension(name)) + ".mid";
+            var targetPath = Path.Combine(projectDirectory, "midiFiles", fileName);
+            Directory.CreateDirectory(Path.GetDirectoryName(targetPath)!);
+
+            using (var memory = new MemoryStream())
+            {
+                await request.Body.CopyToAsync(memory);
+                if (memory.Length == 0 || memory.Length > MaxUploadBytes)
+                {
+                    return Results.BadRequest(new { error = "The file is empty or larger than 20 MB." });
+                }
+
+                await File.WriteAllBytesAsync(targetPath, memory.ToArray());
+            }
+
+            return Guarded(() =>
+            {
+                try
+                {
+                    MidiSong.Load(targetPath, includeDrums: false);
+                }
+                catch
+                {
+                    File.Delete(targetPath);
+                    throw new InvalidDataException($"'{name}' is not a readable MIDI file.");
+                }
+
+                return Results.Ok(new { path = $"midiFiles/{fileName}" });
+            });
+        });
+
+        app.MapPost("/api/render", (RenderRequest request) =>
+            job.TryStart(request)
+                ? Results.Accepted()
+                : Results.Conflict(new { error = "A render is already running." }));
+
+        app.MapGet("/api/status", () => Results.Ok(job.Snapshot()));
+
+        app.MapPost("/api/cancel", () =>
+        {
+            job.Cancel();
+            return Results.Ok();
+        });
+
+        app.MapGet("/api/video/{kind}", (string kind) =>
+            job.GetVideoPath(kind) is string path
+                ? Results.File(path, "video/mp4", enableRangeProcessing: true)
+                : Results.NotFound());
+
+        app.MapPost("/api/open-output-folder", () =>
+        {
+            var folder = job.OutputFolder;
+            Directory.CreateDirectory(folder);
+            Process.Start(new ProcessStartInfo(folder) { UseShellExecute = true });
+            return Results.Ok();
+        });
+
+        return app;
+    }
+
+    private static IResult Guarded(Func<IResult> action)
+    {
+        try
+        {
+            return action();
+        }
+        catch (Exception exception)
+        {
+            return Results.BadRequest(new { error = exception.Message });
+        }
+    }
+
+    private static List<string> ListMidiFiles(string projectDirectory)
+    {
+        var files = new List<string>();
+        foreach (var folder in new[] { "midiFiles", "assets" })
+        {
+            var directory = Path.Combine(projectDirectory, folder);
+            if (!Directory.Exists(directory))
+            {
+                continue;
+            }
+
+            files.AddRange(Directory.EnumerateFiles(directory)
+                .Where(file => file.EndsWith(".mid", StringComparison.OrdinalIgnoreCase)
+                               || file.EndsWith(".midi", StringComparison.OrdinalIgnoreCase))
+                .Order(StringComparer.OrdinalIgnoreCase)
+                .Select(file => $"{folder}/{Path.GetFileName(file)}"));
+        }
+
+        return files;
+    }
+
+    /// <summary>Only files inside the project folder can be opened from the browser.</summary>
+    public static string ResolveProjectFile(string path, string projectDirectory)
+    {
+        var fullPath = Path.GetFullPath(path, projectDirectory);
+        var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(projectDirectory)) + Path.DirectorySeparatorChar;
+        if (!fullPath.StartsWith(root, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new ArgumentException($"'{path}' is outside the project folder.");
+        }
+
+        if (!File.Exists(fullPath))
+        {
+            throw new FileNotFoundException($"File not found: {path}");
+        }
+
+        return fullPath;
+    }
+
+    /// <summary>Keeps letters, digits, '-' and '_' so the name is easy to type in a terminal.</summary>
+    public static string SanitizeFileName(string name)
+    {
+        var cleaned = Regex.Replace(name, "[^A-Za-z0-9_-]+", "_").Trim('_');
+        return cleaned.Length > 0 ? cleaned : "song";
+    }
+
+    private static void OpenInBrowser(string url)
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+        }
+        catch (Exception)
+        {
+            Console.WriteLine("Open the address above in your browser.");
+        }
+    }
+}
+
+/// <summary>Per-track choices from the GUI.</summary>
+public sealed record TrackRequest(int Index, int Transpose = 0, double Volume = 1, string? Exclude = null);
+
+/// <summary>A render started from the GUI: either a 15 second preview or the full video.</summary>
+public sealed record RenderRequest(
+    string MidiPath,
+    List<TrackRequest> Tracks,
+    bool Preview,
+    double PreviewStart = 0,
+    int Transpose = 0,
+    double SampleOffset = 0,
+    double BpmOffset = 0,
+    bool IncludeDrums = false,
+    string? OutputName = null,
+    string? VideoPath = null,
+    string? TimestampsPath = null,
+    int? BasePitch = null)
+{
+    public RenderSettings ToSettings(string projectDirectory, string? previewOutputPath)
+    {
+        var settings = new RenderSettings
+        {
+            MidiPath = GuiServer.ResolveProjectFile(MidiPath, projectDirectory),
+            Transpose = Transpose,
+            SampleOffsetSeconds = SampleOffset,
+            BpmOffset = BpmOffset,
+            IncludeDrums = IncludeDrums,
+        };
+
+        if (!string.IsNullOrWhiteSpace(VideoPath))
+        {
+            settings.VideoPath = VideoPath.Trim();
+        }
+
+        if (!string.IsNullOrWhiteSpace(TimestampsPath))
+        {
+            settings.TimestampsPath = TimestampsPath.Trim();
+        }
+
+        if (BasePitch is int basePitch)
+        {
+            settings.BasePitch = basePitch;
+        }
+
+        foreach (var track in Tracks)
+        {
+            settings.TrackIndices.Add(track.Index);
+            if (track.Transpose != 0)
+            {
+                settings.TrackTransposes[track.Index] = track.Transpose;
+            }
+
+            if (track.Volume != 1)
+            {
+                settings.TrackVolumes[track.Index] = track.Volume;
+            }
+
+            foreach (var note in (track.Exclude ?? "").Split(new[] { ',', ';', ' ' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                settings.ExcludedNotes.Add(NoteExclusion.Parse(track.Index, note));
+            }
+        }
+
+        if (Preview)
+        {
+            settings.PreviewStartSeconds = PreviewStart;
+            settings.OutputPath = previewOutputPath;
+        }
+        else if (!string.IsNullOrWhiteSpace(OutputName))
+        {
+            var name = GuiServer.SanitizeFileName(Path.GetFileNameWithoutExtension(OutputName.Trim()));
+            settings.OutputPath = Path.Combine(projectDirectory, "output", name + ".mp4");
+        }
+
+        return settings;
+    }
+}
+
+/// <summary>Runs one render at a time in the background and keeps its log for the browser.</summary>
+internal sealed class RenderJob
+{
+    private readonly object gate = new();
+    private readonly string projectDirectory;
+    private readonly List<string> log = new();
+    private CancellationTokenSource? cancellation;
+    private string state = "idle";
+    private string? mode;
+    private int version;
+    private string? previewPath;
+    private string? fullPath;
+
+    public RenderJob(string projectDirectory)
+    {
+        this.projectDirectory = projectDirectory;
+    }
+
+    private string PreviewDirectory => Path.Combine(projectDirectory, ".cache", "preview");
+
+    public string OutputFolder
+    {
+        get
+        {
+            lock (gate)
+            {
+                return fullPath is not null ? Path.GetDirectoryName(fullPath)! : Path.Combine(projectDirectory, "output");
+            }
+        }
+    }
+
+    public void AppendLog(string line)
+    {
+        lock (gate)
+        {
+            if (log.Count < 5000)
+            {
+                log.Add(line);
+            }
+        }
+    }
+
+    public bool TryStart(RenderRequest request)
+    {
+        CancellationToken token;
+        lock (gate)
+        {
+            if (state == "running")
+            {
+                return false;
+            }
+
+            state = "running";
+            mode = request.Preview ? "preview" : "full";
+            log.Clear();
+            cancellation = new CancellationTokenSource();
+            token = cancellation.Token;
+        }
+
+        _ = Task.Run(() => RunAsync(request, token));
+        return true;
+    }
+
+    public void Cancel()
+    {
+        lock (gate)
+        {
+            cancellation?.Cancel();
+        }
+    }
+
+    public object Snapshot()
+    {
+        lock (gate)
+        {
+            return new
+            {
+                state,
+                mode,
+                version,
+                log = log.ToArray(),
+                hasPreview = previewPath is not null,
+                fullOutputPath = fullPath,
+            };
+        }
+    }
+
+    public string? GetVideoPath(string kind)
+    {
+        lock (gate)
+        {
+            var path = kind switch
+            {
+                "preview" => previewPath,
+                "full" => fullPath,
+                _ => null,
+            };
+            return path is not null && File.Exists(path) ? path : null;
+        }
+    }
+
+    private async Task RunAsync(RenderRequest request, CancellationToken token)
+    {
+        string finalState;
+        string? outputPath = null;
+        try
+        {
+            string? previewTarget = null;
+            if (request.Preview)
+            {
+                // Each preview gets a new file name, so a video the browser still holds open never blocks the next one.
+                Directory.CreateDirectory(PreviewDirectory);
+                foreach (var oldPreview in Directory.EnumerateFiles(PreviewDirectory, "preview_*.mp4"))
+                {
+                    FFmpeg.TryDelete(oldPreview);
+                }
+
+                previewTarget = Path.Combine(PreviewDirectory, $"preview_{DateTime.Now:yyyyMMdd_HHmmss_fff}.mp4");
+            }
+
+            var settings = request.ToSettings(projectDirectory, previewTarget);
+            outputPath = await RenderPipeline.RenderAsync(settings, projectDirectory, token);
+            finalState = "done";
+        }
+        catch (Exception) when (token.IsCancellationRequested)
+        {
+            Console.WriteLine("Cancelled.");
+            finalState = "cancelled";
+        }
+        catch (Exception exception)
+        {
+            foreach (var line in RenderPipeline.DescribeError(exception))
+            {
+                Console.WriteLine(line);
+            }
+
+            finalState = "failed";
+        }
+
+        lock (gate)
+        {
+            state = finalState;
+            if (finalState == "done")
+            {
+                version++;
+                if (mode == "preview")
+                {
+                    previewPath = outputPath;
+                }
+                else
+                {
+                    fullPath = outputPath;
+                }
+            }
+
+            cancellation?.Dispose();
+            cancellation = null;
+        }
+    }
+}
+
+/// <summary>Passes console output through and reports every finished line.</summary>
+internal sealed class LineCaptureWriter : TextWriter
+{
+    private readonly TextWriter inner;
+    private readonly Action<string> onLine;
+    private readonly StringBuilder currentLine = new();
+
+    public LineCaptureWriter(TextWriter inner, Action<string> onLine)
+    {
+        this.inner = inner;
+        this.onLine = onLine;
+    }
+
+    public override Encoding Encoding => inner.Encoding;
+
+    public override void Write(char value)
+    {
+        inner.Write(value);
+        Capture(value);
+    }
+
+    public override void Write(string? value)
+    {
+        if (value is null)
+        {
+            return;
+        }
+
+        inner.Write(value);
+        foreach (var character in value)
+        {
+            Capture(character);
+        }
+    }
+
+    public override void Flush() => inner.Flush();
+
+    private void Capture(char character)
+    {
+        if (character == '\n')
+        {
+            onLine(currentLine.ToString());
+            currentLine.Clear();
+        }
+        else if (character != '\r')
+        {
+            currentLine.Append(character);
+        }
+    }
+}

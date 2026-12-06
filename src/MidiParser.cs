@@ -61,13 +61,16 @@
             ref int position,
             byte metaEventType,
             ref byte data1,
-            ref byte data2)
+            ref byte data2,
+            ref int fullData)
         {
             switch (metaEventType)
             {
                 case (byte)MetaEventType.Tempo:
                     var mspqn = (data[position + 1] << 16) | (data[position + 2] << 8) | data[position + 3];
-                    data1 = (byte)(60000000.0 / mspqn);
+                    // Keep the exact microseconds per quarter note; the byte BPM below is lossy (kept for compatibility).
+                    fullData = mspqn;
+                    data1 = (byte)Math.Min(255.0, 60000000.0 / mspqn);
                     position += 4;
                     return true;
 
@@ -158,9 +161,10 @@
                         {
                             var data1 = (byte)0;
                             var data2 = (byte)0;
+                            var fullData = 0;
 
                             // We only handle the few meta events we care about and skip the rest
-                            if (ParseMetaEvent(data, ref position, metaEventType, ref data1, ref data2))
+                            if (ParseMetaEvent(data, ref position, metaEventType, ref data1, ref data2, ref fullData))
                             {
                                 track.MidiEvents.Add(
                                     new MidiEvent
@@ -169,7 +173,8 @@
                                             Type = status,
                                             Arg1 = metaEventType,
                                             Arg2 = data1,
-                                            Arg3 = data2
+                                            Arg3 = data2,
+                                            Data = fullData
                                         });
                             }
                         }
@@ -277,6 +282,9 @@
         public byte Arg2;
 
         public byte Arg3;
+
+        /// <summary>Full-precision payload. For tempo events: microseconds per quarter note.</summary>
+        public int Data;
 
         public MidiEventType MidiEventType => (MidiEventType)this.Type;
 

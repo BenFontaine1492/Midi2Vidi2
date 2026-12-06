@@ -1,0 +1,131 @@
+using System.Globalization;
+using Midi2Vidi.Gui;
+using Midi2Vidi.Rendering;
+
+// Usage:
+//   dotnet run -- --gui [--port <number>]       start the GUI in the browser (same as `make startup`)
+//   dotnet run -- [--midi <file.mid>] [--track <index>[,<index>...]] [--video <notes.mp4>] [--timestamps <notesTimestamps.txt>]
+//                 [--base-pitch <midi number of first recorded note>] [--out <output.mp4>] [--include-drums] [--list-tracks]
+//                 [--volume <track>=<factor>[,...], e.g. 2=0.6,3=0.6]
+//                 [--exclude-notes <track>=<note>[,...], e.g. 0=G3 or 0=G for every octave]
+//                 [--transpose <semitones, e.g. 12>] [--track-transpose <track>=<semitones>[,...], added on top] [--bpm-offset <bpm, e.g. -20>] [--sample-offset <seconds, e.g. 0.04>]
+//                 [--preview-start <seconds>]   render only 15 seconds starting there
+
+CultureInfo.DefaultThreadCurrentCulture = CultureInfo.InvariantCulture;
+CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
+
+try
+{
+    var options = CommandLineOptions.Parse(args);
+    var projectDirectory = ProjectPaths.FindProjectDirectory();
+
+    if (options.Gui)
+    {
+        await GuiServer.RunAsync(projectDirectory, options.Port);
+        return 0;
+    }
+
+    if (options.ListTracksOnly)
+    {
+        var midiPath = ProjectPaths.ResolveInputPath(options.Settings.MidiPath, projectDirectory);
+        MidiSong.Load(midiPath, options.Settings.IncludeDrums).PrintSummary();
+        return 0;
+    }
+
+    await RenderPipeline.RenderAsync(options.Settings, projectDirectory);
+    return 0;
+}
+catch (Exception exception)
+{
+    foreach (var line in RenderPipeline.DescribeError(exception))
+    {
+        Console.Error.WriteLine(line);
+    }
+
+    return 1;
+}
+
+internal sealed class CommandLineOptions
+{
+    public RenderSettings Settings { get; } = new();
+    public bool ListTracksOnly { get; private set; }
+    public bool Gui { get; private set; }
+    public int Port { get; private set; } = GuiServer.DefaultPort;
+
+    public static CommandLineOptions Parse(string[] arguments)
+    {
+        var options = new CommandLineOptions();
+        var settings = options.Settings;
+        for (var argumentIndex = 0; argumentIndex < arguments.Length; argumentIndex++)
+        {
+            var name = arguments[argumentIndex];
+            string NextValue() => argumentIndex + 1 < arguments.Length
+                ? arguments[++argumentIndex]
+                : throw new ArgumentException($"Missing value after {name}");
+
+            switch (name)
+            {
+                case "--gui": options.Gui = true; break;
+                case "--port": options.Port = int.Parse(NextValue(), CultureInfo.InvariantCulture); break;
+                case "--midi": settings.MidiPath = NextValue(); break;
+                case "--video": settings.VideoPath = NextValue(); break;
+                case "--timestamps": settings.TimestampsPath = NextValue(); break;
+                case "--out": settings.OutputPath = NextValue(); break;
+                case "--track":
+                    // Accepts "1", "1,3" and repeated --track options.
+                    settings.TrackIndices.AddRange(NextValue()
+                        .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                        .Select(value => int.Parse(value, CultureInfo.InvariantCulture)));
+                    break;
+                case "--base-pitch": settings.BasePitch = int.Parse(NextValue(), CultureInfo.InvariantCulture); break;
+                case "--track-transpose":
+                    // "0=12,1=12": tracks 0 and 1 one octave higher than the global --transpose.
+                    foreach (var entry in NextValue().Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                    {
+                        var parts = entry.Split('=');
+                        if (parts.Length != 2)
+                        {
+                            throw new ArgumentException($"--track-transpose expects <track>=<semitones>, e.g. 0=12 (got '{entry}').");
+                        }
+
+                        settings.TrackTransposes[int.Parse(parts[0], CultureInfo.InvariantCulture)] =
+                            int.Parse(parts[1], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture);
+                    }
+
+                    break;
+                case "--exclude-notes":
+                    // "0=G3,0=G4": drop G3 and G4 from track 0. "0=G" drops every G in all octaves.
+                    foreach (var entry in NextValue().Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                    {
+                        settings.ExcludedNotes.Add(NoteExclusion.Parse(entry));
+                    }
+
+                    break;
+                case "--volume":
+                    // "2=0.6,3=0.6": track 2 and 3 at 60% volume. Repeating --volume is allowed too.
+                    foreach (var entry in NextValue().Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                    {
+                        var parts = entry.Split('=');
+                        if (parts.Length != 2)
+                        {
+                            throw new ArgumentException($"--volume expects <track>=<factor>, e.g. 2=0.6 (got '{entry}').");
+                        }
+
+                        settings.TrackVolumes[int.Parse(parts[0], CultureInfo.InvariantCulture)] =
+                            double.Parse(parts[1], CultureInfo.InvariantCulture);
+                    }
+
+                    break;
+                case "--transpose": settings.Transpose = int.Parse(NextValue(), CultureInfo.InvariantCulture); break;
+                case "--bpm-offset": settings.BpmOffset = double.Parse(NextValue(), CultureInfo.InvariantCulture); break;
+                case "--sample-offset": settings.SampleOffsetSeconds = double.Parse(NextValue(), CultureInfo.InvariantCulture); break;
+                case "--preview-start": settings.PreviewStartSeconds = double.Parse(NextValue(), CultureInfo.InvariantCulture); break;
+                case "--include-drums": settings.IncludeDrums = true; break;
+                case "--list-tracks": options.ListTracksOnly = true; break;
+                default: throw new ArgumentException($"Unknown argument: {name}");
+            }
+        }
+
+        return options;
+    }
+}

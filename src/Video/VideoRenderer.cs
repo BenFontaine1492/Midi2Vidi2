@@ -1,0 +1,286 @@
+using System.Collections.Concurrent;
+using System.Security.Cryptography;
+using System.Text;
+using Midi2Vidi.Midi;
+
+namespace Midi2Vidi.Video;
+
+/// <summary>
+/// Renders a list of timeline segments into one video:
+/// every distinct (note, length) clip is cut once into a cache, then all clips are joined with the concat demuxer.
+/// </summary>
+public sealed class VideoRenderer
+{
+    private const int AudioSampleRate = 48_000;
+    private const double AudioFadeSeconds = 0.005;
+
+    private readonly string sourceVideoPath;
+    private readonly MediaInfo sourceInfo;
+    private readonly NoteSampleLibrary sampleLibrary;
+    private readonly string cacheDirectory;
+    private readonly int outputWidth;
+    private readonly int outputHeight;
+
+    /// <summary>A clip to render: a note sample (or a rest when Sample is null) lasting FrameCount frames.</summary>
+    private sealed record ClipKey(NoteSample? Sample, int FrameCount)
+    {
+        public string FileName => Sample is null
+            ? $"rest_{FrameCount}.mkv"
+            : $"note{Sample.SampleIndex:D3}_{FrameCount}.mkv";
+    }
+
+    public VideoRenderer(string sourceVideoPath, MediaInfo sourceInfo, NoteSampleLibrary sampleLibrary, string cacheRootDirectory)
+    {
+        this.sourceVideoPath = sourceVideoPath;
+        this.sourceInfo = sourceInfo;
+        this.sampleLibrary = sampleLibrary;
+
+        // yuv420p needs even dimensions.
+        outputWidth = sourceInfo.Width / 2 * 2;
+        outputHeight = sourceInfo.Height / 2 * 2;
+
+        // The cache is only valid for this exact source video + timestamps, so key it by their fingerprint.
+        cacheDirectory = Path.Combine(cacheRootDirectory, ComputeSourceFingerprint());
+        Directory.CreateDirectory(cacheDirectory);
+    }
+
+    public int OutputWidth => outputWidth;
+
+    public int OutputHeight => outputHeight;
+
+    public int TransposedSegmentCount { get; private set; }
+
+    public int UnplayableSegmentCount { get; private set; }
+
+    public async Task RenderAsync(IReadOnlyList<Segment> segments, string outputPath, CancellationToken cancellationToken = default)
+    {
+        var timeline = BuildFrameTimeline(segments);
+        if (timeline.Count == 0)
+        {
+            throw new InvalidOperationException("Nothing to render: the selected track has no playable notes.");
+        }
+
+        var distinctClips = timeline.Distinct().ToList();
+        Console.WriteLine($"Timeline: {timeline.Count} clips, {distinctClips.Count} distinct. Cache: {cacheDirectory}");
+
+        await RenderClipsAsync(distinctClips, cancellationToken);
+
+        var concatListPath = Path.Combine(cacheDirectory, $"concat_{Guid.NewGuid():N}.txt");
+        try
+        {
+            var concatList = new StringBuilder("ffconcat version 1.0\n");
+            foreach (var clip in timeline)
+            {
+                concatList.Append("file '").Append(clip.FileName).Append("'\n");
+                concatList.Append("duration ").Append(FFmpeg.Format(FramesToSeconds(clip.FrameCount))).Append('\n');
+            }
+
+            await File.WriteAllTextAsync(concatListPath, concatList.ToString(), cancellationToken);
+
+            Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(outputPath))!);
+            Console.WriteLine("Joining clips...");
+            await FFmpeg.RunAsync(new[]
+            {
+                "-f", "concat", "-safe", "0", "-i", concatListPath,
+                "-c:v", "copy",
+                // Place the audio by timestamp (the start of each clip), instead of just chaining the samples:
+                // any small overlap or gap at a join is dropped or filled, so the audio cannot drift.
+                "-af", "aresample=async=1:min_hard_comp=0.001:first_pts=0",
+                "-c:a", "aac", "-b:a", "192k",
+                "-movflags", "+faststart",
+                outputPath,
+            }, cancellationToken);
+        }
+        finally
+        {
+            FFmpeg.TryDelete(concatListPath);
+        }
+    }
+
+    /// <summary>
+    /// Snaps segment boundaries to the frame grid. Boundaries are rounded on absolute time,
+    /// so rounding errors never accumulate into drift on long songs.
+    /// </summary>
+    private List<ClipKey> BuildFrameTimeline(IReadOnlyList<Segment> segments)
+    {
+        TransposedSegmentCount = 0;
+        UnplayableSegmentCount = 0;
+
+        var timeline = new List<ClipKey>();
+        foreach (var segment in segments)
+        {
+            var startFrame = SecondsToFrame(segment.StartSeconds);
+            var endFrame = SecondsToFrame(segment.EndSeconds);
+            var frameCount = endFrame - startFrame;
+            if (frameCount <= 0)
+            {
+                continue; // shorter than a frame
+            }
+
+            NoteSample? sample = null;
+            if (segment.Pitch is int pitch)
+            {
+                if (sampleLibrary.TryResolve(pitch, out var resolvedSample, out var wasTransposed))
+                {
+                    sample = resolvedSample;
+                    if (wasTransposed)
+                    {
+                        TransposedSegmentCount++;
+                    }
+                }
+                else
+                {
+                    UnplayableSegmentCount++;
+                }
+            }
+
+            // Merge consecutive rests (e.g. an unplayable note next to a real rest) into one clip.
+            if (sample is null && timeline.Count > 0 && timeline[^1].Sample is null)
+            {
+                timeline[^1] = timeline[^1] with { FrameCount = timeline[^1].FrameCount + frameCount };
+                continue;
+            }
+
+            timeline.Add(new ClipKey(sample, frameCount));
+        }
+
+        return timeline;
+    }
+
+    private async Task RenderClipsAsync(IReadOnlyList<ClipKey> clips, CancellationToken cancellationToken)
+    {
+        var missingClips = clips.Where(clip => !File.Exists(Path.Combine(cacheDirectory, clip.FileName))).ToList();
+        Console.WriteLine($"Rendering {missingClips.Count} new clips ({clips.Count - missingClips.Count} cached)...");
+
+        var renderedCount = 0;
+        var errors = new ConcurrentQueue<Exception>();
+        var parallelOptions = new ParallelOptions
+        {
+            MaxDegreeOfParallelism = Math.Max(1, Environment.ProcessorCount / 2),
+            CancellationToken = cancellationToken,
+        };
+
+        await Parallel.ForEachAsync(missingClips, parallelOptions, async (clip, clipCancellationToken) =>
+        {
+            var finalPath = Path.Combine(cacheDirectory, clip.FileName);
+            var temporaryPath = Path.Combine(cacheDirectory, $"tmp_{Guid.NewGuid():N}.mkv");
+            try
+            {
+                await FFmpeg.RunAsync(BuildClipArguments(clip, temporaryPath), clipCancellationToken);
+                File.Move(temporaryPath, finalPath, overwrite: true);
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                errors.Enqueue(exception);
+            }
+            finally
+            {
+                FFmpeg.TryDelete(temporaryPath);
+            }
+
+            var done = Interlocked.Increment(ref renderedCount);
+            if (done % 10 == 0 || done == missingClips.Count)
+            {
+                Console.WriteLine($"  rendered {done}/{missingClips.Count} clips");
+            }
+        });
+
+        if (!errors.IsEmpty)
+        {
+            throw new AggregateException("Some clips failed to render.", errors);
+        }
+    }
+
+    private List<string> BuildClipArguments(ClipKey clip, string outputPath)
+    {
+        var clipSeconds = FramesToSeconds(clip.FrameCount);
+        var clipDuration = FFmpeg.Format(clipSeconds);
+
+        // The audio must be exactly as long as the video frames. Even ~1 ms extra per clip adds up to seconds
+        // over a song (and differs per track), so the audio is trimmed to an exact sample count.
+        var clipSamples = (long)Math.Round(clipSeconds * AudioSampleRate, MidpointRounding.AwayFromZero);
+        var exactLength = $"atrim=end_sample={clipSamples}";
+        var arguments = new List<string>();
+        string videoFilter;
+        string audioFilter;
+
+        if (clip.Sample is NoteSample sample)
+        {
+            // Input seeking + input duration: read only this note's window of the source video.
+            arguments.AddRange(new[]
+            {
+                "-ss", FFmpeg.Format(sample.StartSeconds),
+                "-t", FFmpeg.Format(sample.LengthSeconds),
+                "-i", sourceVideoPath,
+            });
+
+            var fadeOutStart = FFmpeg.Format(Math.Max(0, Math.Min(clipSeconds, sample.LengthSeconds) - AudioFadeSeconds));
+
+            // If the MIDI note is longer than the recording, freeze the last frame and pad with silence.
+            videoFilter = $"[0:v]fps={sourceInfo.FpsRational},scale={outputWidth}:{outputHeight},setsar=1,"
+                + $"tpad=stop_mode=clone:stop_duration={clipDuration}[video]";
+
+            if (sourceInfo.HasAudio)
+            {
+                audioFilter = $"[0:a]aresample={AudioSampleRate},aformat=channel_layouts=stereo,"
+                    + $"afade=t=in:d={FFmpeg.Format(AudioFadeSeconds)},"
+                    + $"afade=t=out:st={fadeOutStart}:d={FFmpeg.Format(AudioFadeSeconds)},apad,{exactLength}[audio]";
+            }
+            else
+            {
+                arguments.AddRange(new[] { "-f", "lavfi", "-i", $"anullsrc=r={AudioSampleRate}:cl=stereo" });
+                audioFilter = $"[1:a]{exactLength}[audio]";
+            }
+        }
+        else
+        {
+            arguments.AddRange(new[]
+            {
+                "-f", "lavfi", "-i", $"color=c=black:s={outputWidth}x{outputHeight}:r={sourceInfo.FpsRational}",
+                "-f", "lavfi", "-i", $"anullsrc=r={AudioSampleRate}:cl=stereo",
+            });
+            videoFilter = "[0:v]setsar=1[video]";
+            audioFilter = $"[1:a]{exactLength}[audio]";
+        }
+
+        arguments.AddRange(new[]
+        {
+            "-filter_complex", $"{videoFilter};{audioFilter}",
+            "-map", "[video]", "-map", "[audio]",
+            "-frames:v", clip.FrameCount.ToString(FFmpeg.Invariant),
+            "-t", clipDuration,
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
+            "-r", sourceInfo.FpsRational,
+            // Lossless PCM audio in the intermediates keeps joins sample-exact (AAC would add gaps at every cut).
+            "-c:a", "pcm_s16le", "-ar", AudioSampleRate.ToString(FFmpeg.Invariant), "-ac", "2",
+            outputPath,
+        });
+
+        return arguments;
+    }
+
+    private int SecondsToFrame(double seconds) =>
+        (int)Math.Round(seconds * sourceInfo.FpsNumerator / sourceInfo.FpsDenominator, MidpointRounding.AwayFromZero);
+
+    private double FramesToSeconds(int frameCount) =>
+        frameCount * (double)sourceInfo.FpsDenominator / sourceInfo.FpsNumerator;
+
+    private string ComputeSourceFingerprint()
+    {
+        var sourceFile = new FileInfo(sourceVideoPath);
+        // Bump the clip format version whenever the way clips are rendered changes, so old cached clips are not reused.
+        var fingerprint = new StringBuilder("clips-v2|")
+            .Append(sourceFile.FullName).Append('|')
+            .Append(sourceFile.Length).Append('|')
+            .Append(sourceFile.LastWriteTimeUtc.Ticks).Append('|')
+            .Append(outputWidth).Append('x').Append(outputHeight).Append('@').Append(sourceInfo.FpsRational);
+        foreach (var sample in sampleLibrary.Samples)
+        {
+            fingerprint.Append('|').Append(sample.Pitch).Append(':')
+                .Append(FFmpeg.Format(sample.StartSeconds)).Append('+').Append(FFmpeg.Format(sample.LengthSeconds));
+        }
+
+        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(fingerprint.ToString()));
+        return Convert.ToHexString(hash)[..16].ToLowerInvariant();
+    }
+}

@@ -1,2 +1,5 @@
 obj
 bin
+output/
+.cache/
+tools/ffmpeg/

@@ -1,0 +1,104 @@
+using System.Globalization;
+
+namespace Midi2Vidi.Rendering;
+
+/// <summary>Everything that controls one render. Filled from the command line or from the GUI.</summary>
+public sealed class RenderSettings
+{
+    public string MidiPath { get; set; } = "assets/fuchs.mid";
+    public string VideoPath { get; set; } = "assets/notes.mp4";
+    public string TimestampsPath { get; set; } = "assets/notesTimestamps.txt";
+    public string? OutputPath { get; set; }
+
+    /// <summary>Tracks to render; several tracks become one split-screen video with mixed audio.</summary>
+    public List<int> TrackIndices { get; } = new();
+
+    /// <summary>MIDI pitch of the first recorded note in the video (62 = D4).</summary>
+    public int BasePitch { get; set; } = 62;
+
+    /// <summary>Extra semitones per track index, added on top of <see cref="Transpose"/>.</summary>
+    public Dictionary<int, int> TrackTransposes { get; } = new();
+
+    /// <summary>Notes to drop from a track before rendering.</summary>
+    public List<NoteExclusion> ExcludedNotes { get; } = new();
+
+    /// <summary>Volume factor per track index for the mix of several tracks (missing = 1.0).</summary>
+    public Dictionary<int, double> TrackVolumes { get; } = new();
+
+    /// <summary>Semitones added to every MIDI note before it is matched to a recording (12 = one octave up).</summary>
+    public int Transpose { get; set; }
+
+    /// <summary>Change of the song tempo in BPM (e.g. -20 = slower); the whole song is stretched proportionally.</summary>
+    public double BpmOffset { get; set; }
+
+    /// <summary>Seconds added to every recording's start time (positive = later, skips the pick attack).</summary>
+    public double SampleOffsetSeconds { get; set; }
+
+    public bool IncludeDrums { get; set; }
+
+    /// <summary>When set, only this part of the song (in seconds of the finished video) is rendered.</summary>
+    public double? PreviewStartSeconds { get; set; }
+
+    public double PreviewLengthSeconds { get; set; } = 15;
+}
+
+/// <summary>A note to remove from one track: an exact note like "G3", or a note name like "G" for all octaves.</summary>
+public sealed record NoteExclusion(int TrackIndex, int PitchClass, int? Octave, string Text)
+{
+    private static readonly Dictionary<char, int> NaturalPitchClasses = new()
+    {
+        ['C'] = 0, ['D'] = 2, ['E'] = 4, ['F'] = 5, ['G'] = 7, ['A'] = 9, ['B'] = 11,
+    };
+
+    /// <summary>MIDI 60 = C4, matching the note names in the track list.</summary>
+    public bool Matches(int pitch) =>
+        pitch % 12 == PitchClass && (Octave is null || pitch / 12 - 1 == Octave);
+
+    /// <summary>Parses "&lt;track&gt;=&lt;note&gt;", e.g. "0=G3", "0=F#2", "1=Bb", "2=G".</summary>
+    public static NoteExclusion Parse(string entry)
+    {
+        var parts = entry.Split('=');
+        if (parts.Length != 2 || !int.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out var trackIndex))
+        {
+            throw new ArgumentException($"Excluded notes are written as <track>=<note>, e.g. 0=G3 (got '{entry}').");
+        }
+
+        return Parse(trackIndex, parts[1]);
+    }
+
+    /// <summary>Parses a note name for one track, e.g. "G3", "F#2", "Bb" or "G".</summary>
+    public static NoteExclusion Parse(int trackIndex, string note)
+    {
+        note = note.Trim();
+        var error = $"Unknown note '{note}' to exclude from track {trackIndex} (use names like G3, F#2 or Bb).";
+        if (note.Length == 0 || !NaturalPitchClasses.TryGetValue(char.ToUpperInvariant(note[0]), out var pitchClass))
+        {
+            throw new ArgumentException(error);
+        }
+
+        var rest = note[1..];
+        if (rest.StartsWith('#'))
+        {
+            pitchClass = (pitchClass + 1) % 12;
+            rest = rest[1..];
+        }
+        else if (rest.StartsWith('b'))
+        {
+            pitchClass = (pitchClass + 11) % 12;
+            rest = rest[1..];
+        }
+
+        int? octave = null;
+        if (rest.Length > 0)
+        {
+            if (!int.TryParse(rest, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var parsedOctave))
+            {
+                throw new ArgumentException(error);
+            }
+
+            octave = parsedOctave;
+        }
+
+        return new NoteExclusion(trackIndex, pitchClass, octave, note);
+    }
+}
