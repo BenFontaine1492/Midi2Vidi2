@@ -85,6 +85,12 @@
         <label for="includeDrums">Include drums</label>
         <span><input id="includeDrums" type="checkbox"> <span class="hint">(notes on MIDI channel 10)</span></span>
 
+        <label for="chords">Play chords</label>
+        <span><input id="chords" type="checkbox"> <span class="hint">(hear every note that is played; the picture shows the highest note)</span></span>
+
+        <label for="balanceChords">Balance chord volume</label>
+        <span><input id="balanceChords" type="checkbox"> <span class="hint">(notes played together get quieter, so chords are about as loud as single notes)</span></span>
+
         <label for="outputName">Output file</label>
         <span>output/<input id="outputName" placeholder="name of the MIDI file" style="width: 200px">.mp4</span>
       </div>
@@ -129,10 +135,10 @@
 <script>
 const PREVIEW_SECONDS = 15;
 const DEFAULTS = {
-  transpose: 12, sampleOffset: 0.06, bpmOffset: 0, includeDrums: false, outputName: '',
+  transpose: 12, sampleOffset: 0.06, bpmOffset: 0, includeDrums: false, chords: false, balanceChords: false, outputName: '',
   videoPath: 'assets/notes.mp4', timestampsPath: 'assets/notesTimestamps.txt', basePitch: 62, previewStart: 0,
 };
-const GLOBAL_FIELDS = ['transpose', 'sampleOffset', 'bpmOffset', 'includeDrums', 'outputName', 'videoPath', 'timestampsPath', 'basePitch'];
+const GLOBAL_FIELDS = ['transpose', 'sampleOffset', 'bpmOffset', 'includeDrums', 'chords', 'balanceChords', 'outputName', 'videoPath', 'timestampsPath', 'basePitch'];
 const COLORS = ['#4f8cff', '#ff9f43', '#5fd38d', '#e056fd', '#f9ca24', '#22d3ee', '#ff6b6b', '#a3a3ff'];
 const NATURAL_PITCH_CLASSES = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
 
@@ -255,6 +261,7 @@ async function reloadSong(path) {
   $('songInfo').textContent = `${song.tracks.length} track(s), start tempo ${Math.round(song.initialBpm * 100) / 100} BPM`
     + (song.tempoChanges ? `, ${song.tempoChanges} tempo change(s)` : '');
   fillGlobalFields();
+  updateChordToggles();
   renderTracks();
   updateTimeline();
   saveSettings();
@@ -442,6 +449,8 @@ async function startRender(preview) {
     sampleOffset: settings.sampleOffset,
     bpmOffset: settings.bpmOffset,
     includeDrums: settings.includeDrums,
+    chords: settings.chords,
+    balanceChords: settings.chords && settings.balanceChords,
     outputName: settings.outputName,
     videoPath: settings.videoPath,
     timestampsPath: settings.timestampsPath,
@@ -544,8 +553,14 @@ for (const key of GLOBAL_FIELDS) {
     else if (input.type === 'number') settings[key] = input.value === '' ? (key === 'basePitch' ? 62 : 0) : Number(input.value);
     else settings[key] = input.value;
     saveSettings();
+    updateChordToggles();
     if (key === 'includeDrums') reloadSong(song.path); else updateTimeline();
   });
+}
+
+/** "Balance chord volume" only matters while chords are played. */
+function updateChordToggles() {
+  $('balanceChords').disabled = !settings.chords;
 }
 
 $('previewStart').addEventListener('change', event => {

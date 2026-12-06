@@ -10,6 +10,8 @@ using Midi2Vidi.Rendering;
 //                 [--exclude-notes <track>=<note>[,...], e.g. 0=G3 or 0=G for every octave]
 //                 [--transpose <semitones, e.g. 12>] [--track-transpose <track>=<semitones>[,...], added on top] [--bpm-offset <bpm, e.g. -20>] [--sample-offset <seconds, e.g. 0.04>]
 //                 [--preview-start <seconds>]   render only 15 seconds starting there
+//                 [--chords]                    hear every note of a chord (the picture shows the highest note)
+//                 [--balance-chords]            with --chords: notes sounding together are made quieter
 
 CultureInfo.DefaultThreadCurrentCulture = CultureInfo.InvariantCulture;
 CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
@@ -121,6 +123,8 @@ internal sealed class CommandLineOptions
                 case "--sample-offset": settings.SampleOffsetSeconds = double.Parse(NextValue(), CultureInfo.InvariantCulture); break;
                 case "--preview-start": settings.PreviewStartSeconds = double.Parse(NextValue(), CultureInfo.InvariantCulture); break;
                 case "--include-drums": settings.IncludeDrums = true; break;
+                case "--chords": settings.ChordMode = true; break;
+                case "--balance-chords": settings.BalanceChordVolume = true; break;
                 case "--list-tracks": options.ListTracksOnly = true; break;
                 default: throw new ArgumentException($"Unknown argument: {name}");
             }

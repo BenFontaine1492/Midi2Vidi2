@@ -36,6 +36,14 @@ public sealed class RenderSettings
 
     public bool IncludeDrums { get; set; }
 
+    /// <summary>
+    /// Chord mode: the picture still shows the highest note, but every note that is played can be heard.
+    /// </summary>
+    public bool ChordMode { get; set; }
+
+    /// <summary>In chord mode: make notes that sound together quieter, so chords are about as loud as single notes.</summary>
+    public bool BalanceChordVolume { get; set; }
+
     /// <summary>When set, only this part of the song (in seconds of the finished video) is rendered.</summary>
     public double? PreviewStartSeconds { get; set; }
 

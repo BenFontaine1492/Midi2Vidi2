@@ -90,7 +90,8 @@ public static class RenderPipeline
                 + $"(all note lengths x{stretch:0.###}).");
         }
 
-        var segmentsByTrack = new List<(int TrackIndex, List<Segment> Segments)>();
+        // Segments = the highest-note line shown in the picture; Notes = every note (heard in chord mode).
+        var segmentsByTrack = new List<(int TrackIndex, List<Segment> Segments, List<NoteEvent> Notes)>();
         foreach (var trackIndex in trackIndices)
         {
             var extractedNotes = song.Extractor.ExtractNotes(trackIndex, settings.IncludeDrums);
@@ -132,7 +133,10 @@ public static class RenderPipeline
                 throw new InvalidOperationException($"Track {trackIndex} has no notes.");
             }
 
-            segmentsByTrack.Add((trackIndex, segments));
+            var stretchedNotes = notes
+                .Select(note => note with { StartSeconds = note.StartSeconds * stretch, EndSeconds = note.EndSeconds * stretch })
+                .ToList();
+            segmentsByTrack.Add((trackIndex, segments, stretchedNotes));
         }
 
         if (settings.PreviewStartSeconds is double requestedStart)
@@ -148,7 +152,10 @@ public static class RenderPipeline
             var previewEnd = Math.Min(songLength, previewStart + settings.PreviewLengthSeconds);
             Console.WriteLine($"Preview: {FormatTime(previewStart)} - {FormatTime(previewEnd)}");
             segmentsByTrack = segmentsByTrack
-                .Select(track => (track.TrackIndex, ClipToWindow(track.Segments, previewStart, previewEnd)))
+                .Select(track => (
+                    track.TrackIndex,
+                    ClipToWindow(track.Segments, previewStart, previewEnd),
+                    ClipNotesToWindow(track.Notes, previewStart, previewEnd)))
                 .ToList();
         }
 
@@ -181,11 +188,20 @@ public static class RenderPipeline
         var cacheRoot = Path.Combine(projectDirectory, ".cache");
         var renderer = new VideoRenderer(videoPath, videoInfo, sampleLibrary, cacheRoot);
 
+        var useChords = settings.ChordMode;
+        if (useChords && !videoInfo.HasAudio)
+        {
+            Console.WriteLine("Note: the recording has no audio, so chord mode is ignored.");
+            useChords = false;
+        }
+
+        var chordMixer = useChords ? new ChordAudioMixer(videoPath, videoInfo, sampleLibrary, renderer.CacheDirectory) : null;
+
         // One track renders straight to the output; several tracks render to temporary files that are then tiled and mixed.
         var trackVideoPaths = new List<string>();
         try
         {
-            foreach (var (trackIndex, segments) in segmentsByTrack)
+            foreach (var (trackIndex, segments, notes) in segmentsByTrack)
             {
                 var trackOutputPath = segmentsByTrack.Count == 1
                     ? outputPath
@@ -196,7 +212,28 @@ public static class RenderPipeline
                     Console.WriteLine($"--- Track {trackIndex} ---");
                 }
 
-                await renderer.RenderAsync(segments, trackOutputPath, cancellationToken);
+                if (chordMixer is null)
+                {
+                    await renderer.RenderAsync(segments, trackOutputPath, cancellationToken);
+                }
+                else
+                {
+                    // Render the picture as usual, then replace its sound with the mix of all notes.
+                    var pictureOnlyPath = Path.Combine(cacheRoot, $"picture{trackIndex}_{Guid.NewGuid():N}.mp4");
+                    var mixPath = Path.ChangeExtension(pictureOnlyPath, ".f32");
+                    try
+                    {
+                        await renderer.RenderAsync(segments, pictureOnlyPath, cancellationToken);
+                        await chordMixer.MixAsync(
+                            notes, segments[^1].EndSeconds, settings.BalanceChordVolume, mixPath, cancellationToken);
+                        await ChordAudioMixer.MuxAsync(pictureOnlyPath, mixPath, trackOutputPath, cancellationToken);
+                    }
+                    finally
+                    {
+                        FFmpeg.TryDelete(pictureOnlyPath);
+                        FFmpeg.TryDelete(mixPath);
+                    }
+                }
 
                 if (renderer.TransposedSegmentCount > 0)
                 {
@@ -249,6 +286,20 @@ public static class RenderPipeline
     }
 
     public static string FormatTime(double seconds) => TimeSpan.FromSeconds(seconds).ToString(@"mm\:ss\.fff");
+
+    /// <summary>
+    /// Keeps the notes that sound inside [start, end) and moves them so the window begins at 0. A note that began
+    /// earlier keeps its negative start, so it is heard from the right point of its recording.
+    /// </summary>
+    private static List<NoteEvent> ClipNotesToWindow(IReadOnlyList<NoteEvent> notes, double start, double end) =>
+        notes
+            .Where(note => note.EndSeconds > start && note.StartSeconds < end)
+            .Select(note => note with
+            {
+                StartSeconds = note.StartSeconds - start,
+                EndSeconds = Math.Min(note.EndSeconds, end) - start,
+            })
+            .ToList();
 
     /// <summary>
     /// Cuts the timeline to [start, end) and moves it to begin at 0. The result always lasts exactly end - start,

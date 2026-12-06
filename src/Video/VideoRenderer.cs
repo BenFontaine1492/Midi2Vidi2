@@ -44,6 +44,9 @@ public sealed class VideoRenderer
         Directory.CreateDirectory(cacheDirectory);
     }
 
+    /// <summary>Clip cache for this source video + timestamps.</summary>
+    public string CacheDirectory => cacheDirectory;
+
     public int OutputWidth => outputWidth;
 
     public int OutputHeight => outputHeight;

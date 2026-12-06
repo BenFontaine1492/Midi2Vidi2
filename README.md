@@ -24,7 +24,7 @@ This starts the app and opens it in your browser (at `http://127.0.0.1:5180`). P
 
 1. **MIDI file**: pick a file from `midiFiles/`, or click **Add MIDI file…** to copy one there. Its name is cleaned up automatically.
 2. **Tracks**: tick the tracks to use. Several tracks become a split-screen video. Per track you can set an extra transpose, the volume in the mix, and notes to remove (e.g. `G3, F#`).
-3. **Settings**: transpose, sample offset, tempo change, drums and the output file name. The recording (video, timestamps, first note) is under **Instrument recording**.
+3. **Settings**: transpose, sample offset, tempo change, drums, chords and the output file name. With **Play chords** every note of a chord can be heard, while the picture still shows the highest note. **Balance chord volume** makes notes played together quieter, so chords are about as loud as single notes. The recording (video, timestamps, first note) is under **Instrument recording**.
 4. **Preview**: click or drag on the timeline to choose 15 seconds, then click **Preview 15 s**. The preview plays in the page. Change any setting and preview again until it sounds right.
 5. **Render full video** writes the whole song to `output/`.
 
@@ -42,7 +42,7 @@ make clean-cache
 make help
 ```
 
-Variables: `MIDI`, `TRACK`, `OUT`, `BASE_PITCH`, `TRANSPOSE` (default `12`), `TRACK_TRANSPOSE` (e.g. `0=12,1=12`), `SAMPLE_OFFSET` (default `0.06`), `BPM_OFFSET`, `VOLUME` (e.g. `2=0.6,3=0.6`), `EXCLUDE` (e.g. `0=G3`), `VIDEO`, `TIMESTAMPS`. An empty variable uses the program's default, e.g. `TRANSPOSE=` turns transposing off.
+Variables: `MIDI`, `TRACK`, `OUT`, `BASE_PITCH`, `TRANSPOSE` (default `12`), `TRACK_TRANSPOSE` (e.g. `0=12,1=12`), `SAMPLE_OFFSET` (default `0.06`), `BPM_OFFSET`, `VOLUME` (e.g. `2=0.6,3=0.6`), `EXCLUDE` (e.g. `0=G3`), `VIDEO`, `TIMESTAMPS`, `CHORDS=1`, `BALANCE_CHORDS=1`. An empty variable uses the program's default, e.g. `TRANSPOSE=` turns transposing off.
 
 ## Guide: creating a video from a new MIDI file
 
@@ -117,6 +117,8 @@ dotnet run -- --midi midiFiles/dragonforce.mid --track 2 --out output/dragonforc
 | `--port <number>` | `5180` | Port for the GUI. If it is taken, a free one is used |
 | `--out <file>` | `output/<midi name>.mp4` | Where to save the video |
 | `--include-drums` | off | Also use notes on the drum channel (10) |
+| `--chords` | off | Hear every note of a chord. The picture still shows the highest note |
+| `--balance-chords` | off | With `--chords`: notes sounding together get quieter (1/√n), so chords are about as loud as single notes. Without it a limiter only catches the peaks |
 | `--video <file>` | `assets/notes.mp4` | Recording of the individual notes |
 | `--timestamps <file>` | `assets/notesTimestamps.txt` | Start time of each note in that recording |
 | `--base-pitch <number>` | `62` (D4) | MIDI number of the first note in the recording |
@@ -138,6 +140,7 @@ dotnet run -- --midi midiFiles/entchen.mid --video assets/myInstrument.mp4 --tim
 
 ## How it works
 1. The MIDI file is parsed, and tick times are converted to seconds, following every tempo change.
-2. The notes of the chosen track are reduced to one melody line (during chords the highest note wins). Gaps become rests (black screen, silence).
+2. The notes of the chosen track are reduced to one melody line (during chords the highest note wins). Gaps become rests (black screen, silence). This line is what the picture shows.
+   In chord mode the sound is built separately: the audio of each recorded note is extracted once (cached), every note of the track is mixed at its own start time, and the mix replaces the sound of the rendered video.
 3. Each note is mapped to its clip in the recording using the timestamps file. Notes outside the recorded range are moved by octaves.
 4. Each distinct note/length clip is cut once with FFmpeg (in parallel) and stored in `.cache/`. Then all clips are joined, aligned to video frames.

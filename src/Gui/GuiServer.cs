@@ -236,7 +236,9 @@ public sealed record RenderRequest(
     string? OutputName = null,
     string? VideoPath = null,
     string? TimestampsPath = null,
-    int? BasePitch = null)
+    int? BasePitch = null,
+    bool Chords = false,
+    bool BalanceChords = false)
 {
     public RenderSettings ToSettings(string projectDirectory, string? previewOutputPath)
     {
@@ -247,6 +249,8 @@ public sealed record RenderRequest(
             SampleOffsetSeconds = SampleOffset,
             BpmOffset = BpmOffset,
             IncludeDrums = IncludeDrums,
+            ChordMode = Chords,
+            BalanceChordVolume = BalanceChords,
         };
 
         if (!string.IsNullOrWhiteSpace(VideoPath))
