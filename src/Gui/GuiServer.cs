@@ -433,7 +433,8 @@ public sealed record RenderRequest(
     int? BasePitch = null,
     bool Chords = false,
     bool BalanceChords = false,
-    double PreviewLength = 10)
+    double PreviewLength = 10,
+    bool HoldLastFrame = false)
 {
     public RenderSettings ToSettings(string projectDirectory, string? previewOutputPath)
     {
@@ -446,6 +447,7 @@ public sealed record RenderRequest(
             IncludeDrums = IncludeDrums,
             ChordMode = Chords,
             BalanceChordVolume = BalanceChords,
+            HoldLastFrame = HoldLastFrame,
         };
 
         if (!string.IsNullOrWhiteSpace(VideoPath))

@@ -20,20 +20,34 @@ public sealed class VideoRenderer
     private readonly string cacheDirectory;
     private readonly int outputWidth;
     private readonly int outputHeight;
+    private readonly bool holdLastFrame;
 
-    /// <summary>A clip to render: a note sample (or a rest when Sample is null) lasting FrameCount frames.</summary>
-    private sealed record ClipKey(NoteSample? Sample, int FrameCount)
+    /// <summary>
+    /// A clip to render: a note sample (or a rest when Sample is null) lasting FrameCount frames.
+    /// The last HoldFrames of a note clip are a pause that keeps showing the note's last frame, in silence.
+    /// </summary>
+    private sealed record ClipKey(NoteSample? Sample, int FrameCount, int HoldFrames = 0)
     {
+        public int NoteFrameCount => FrameCount - HoldFrames;
+
         public string FileName => Sample is null
             ? $"rest_{FrameCount}.mkv"
-            : $"note{Sample.SampleIndex:D3}_{FrameCount}.mkv";
+            : HoldFrames > 0
+                ? $"note{Sample.SampleIndex:D3}_{NoteFrameCount}_hold{HoldFrames}.mkv"
+                : $"note{Sample.SampleIndex:D3}_{FrameCount}.mkv";
     }
 
-    public VideoRenderer(string sourceVideoPath, MediaInfo sourceInfo, NoteSampleLibrary sampleLibrary, string cacheRootDirectory)
+    /// <param name="holdLastFrame">
+    /// Pauses after a note keep showing its last frame instead of a black screen (no flicker between close notes).
+    /// </param>
+    public VideoRenderer(
+        string sourceVideoPath, MediaInfo sourceInfo, NoteSampleLibrary sampleLibrary, string cacheRootDirectory,
+        bool holdLastFrame = false)
     {
         this.sourceVideoPath = sourceVideoPath;
         this.sourceInfo = sourceInfo;
         this.sampleLibrary = sampleLibrary;
+        this.holdLastFrame = holdLastFrame;
 
         // yuv420p needs even dimensions.
         outputWidth = sourceInfo.Width / 2 * 2;
@@ -137,11 +151,26 @@ public sealed class VideoRenderer
                 }
             }
 
-            // Merge consecutive rests (e.g. an unplayable note next to a real rest) into one clip.
-            if (sample is null && timeline.Count > 0 && timeline[^1].Sample is null)
+            if (sample is null && timeline.Count > 0)
             {
-                timeline[^1] = timeline[^1] with { FrameCount = timeline[^1].FrameCount + frameCount };
-                continue;
+                var previous = timeline[^1];
+                if (previous.Sample is null)
+                {
+                    // Merge consecutive rests (e.g. an unplayable note next to a real rest) into one clip.
+                    timeline[^1] = previous with { FrameCount = previous.FrameCount + frameCount };
+                    continue;
+                }
+
+                if (holdLastFrame)
+                {
+                    // The pause becomes the end of the previous note's clip, which keeps its last frame on screen.
+                    timeline[^1] = previous with
+                    {
+                        FrameCount = previous.FrameCount + frameCount,
+                        HoldFrames = previous.HoldFrames + frameCount,
+                    };
+                    continue;
+                }
             }
 
             timeline.Add(new ClipKey(sample, frameCount));
@@ -217,11 +246,21 @@ public sealed class VideoRenderer
                 "-i", sourceVideoPath,
             });
 
-            var fadeOutStart = FFmpeg.Format(Math.Max(0, Math.Min(clipSeconds, sample.LengthSeconds) - AudioFadeSeconds));
+            // The sound ends with the note; a held pause after it stays silent (afade out silences everything after it).
+            var noteSeconds = FramesToSeconds(clip.NoteFrameCount);
+            var fadeOutStart = FFmpeg.Format(Math.Max(0, Math.Min(noteSeconds, sample.LengthSeconds) - AudioFadeSeconds));
 
             // If the MIDI note is longer than the recording, freeze the last frame and pad with silence.
             videoFilter = $"[0:v]fps={sourceInfo.FpsRational},scale={outputWidth}:{outputHeight},setsar=1,"
-                + $"tpad=stop_mode=clone:stop_duration={clipDuration}[video]";
+                + $"tpad=stop_mode=clone:stop_duration={clipDuration}";
+            if (clip.HoldFrames > 0)
+            {
+                // Cut the picture where the note ends, then keep its last frame for the pause.
+                videoFilter += $",trim=end_frame={clip.NoteFrameCount.ToString(FFmpeg.Invariant)},"
+                    + $"tpad=stop_mode=clone:stop_duration={clipDuration}";
+            }
+
+            videoFilter += "[video]";
 
             if (sourceInfo.HasAudio)
             {

@@ -5,11 +5,12 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Midi2Vidi2</title>
 <style>
-  :root { --bg: #16181d; --panel: #1f2229; --line: #2e323c; --text: #e6e6e6; --muted: #8b90a0; --accent: #4f8cff; --bad: #ff6b6b; --good: #5fd38d; }
+  :root { --bg: #16181d; --panel: #1f2229; --line: #2e323c; --text: #e6e6e6; --muted: #9aa0b0; --accent: #4f8cff; --bad: #ff6b6b; --good: #5fd38d; --warn: #ff9f43; }
   * { box-sizing: border-box; }
   body { margin: 0; font: 14px/1.4 system-ui, sans-serif; background: var(--bg); color: var(--text); }
   header { padding: 12px 20px; border-bottom: 1px solid var(--line); display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
   header h1 { font-size: 18px; margin: 0 12px 0 0; }
+  .spacer { flex-grow: 1; }
   main { display: grid; grid-template-columns: minmax(440px, 1fr) minmax(440px, 1fr); gap: 16px; padding: 16px 20px; }
   @media (max-width: 1000px) { main { grid-template-columns: 1fr; } }
   section { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; margin-bottom: 16px; }
@@ -18,40 +19,85 @@
   input[type=number] { width: 72px; }
   input.invalid { border-color: var(--bad); }
   button { cursor: pointer; padding: 6px 12px; }
-  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.primary { background: #2d6be0; border-color: #2d6be0; color: #fff; }
   button:disabled { opacity: .5; cursor: default; }
   table { width: 100%; border-collapse: collapse; }
-  th { text-align: left; font-weight: normal; color: var(--muted); font-size: 12px; padding: 4px; }
-  td { padding: 4px; border-top: 1px solid var(--line); }
+  th { text-align: left; font-weight: normal; color: var(--muted); font-size: 12px; padding: 4px 6px; }
+  td { padding: 6px; border-top: 1px solid var(--line); }
   tr.empty td { color: var(--muted); }
   .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; }
   .grid { display: grid; grid-template-columns: auto 1fr; gap: 8px 12px; align-items: center; }
   .hint { color: var(--muted); font-size: 12px; }
+  .bad { color: var(--bad); }
   .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 10px; }
   canvas { width: 100%; height: 180px; display: block; background: #111318; border-radius: 5px; cursor: pointer; touch-action: none; }
   video { width: 100%; background: #000; border-radius: 5px; display: block; margin-top: 12px; }
   pre#log { max-height: 240px; overflow: auto; background: #111318; padding: 8px; border-radius: 5px; font-size: 12px; margin: 8px 0 0; white-space: pre-wrap; }
   details summary { cursor: pointer; color: var(--muted); margin-top: 10px; }
-  code { background: #14161b; padding: 0 4px; border-radius: 3px; }
+  details > .grid { margin-top: 10px; }
   .tabs { display: flex; gap: 4px; margin: -2px 0 12px; border-bottom: 1px solid var(--line); }
   .tabs button { background: none; border: none; border-bottom: 2px solid transparent; border-radius: 0; padding: 4px 10px 6px;
     font-size: 13px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
   .tabs button.active { color: var(--text); border-bottom-color: var(--accent); }
-  input[type=range] { width: 240px; padding: 0; vertical-align: middle; accent-color: var(--accent); }
+  code { background: #14161b; padding: 0 4px; border-radius: 3px; }
+  input[type=range] { width: 200px; padding: 0; vertical-align: middle; accent-color: var(--accent); }
   output { display: inline-block; min-width: 64px; font-variant-numeric: tabular-nums; }
-  #trackRows tr:not(.empty) { cursor: pointer; }
-  #trackRows tr.selected td { background: rgba(79, 140, 255, 0.12); }
-  #trackRows td.envelope { color: var(--muted); font-size: 11px; line-height: 1.3; white-space: nowrap; }
   .table-scroll { overflow-x: auto; }
   main > div { min-width: 0; }
   textarea { font: 12px/1.5 ui-monospace, Consolas, monospace; color: inherit; background: #14161b; border: 1px solid var(--line);
     border-radius: 5px; padding: 6px 8px; width: 100%; resize: vertical; }
   textarea.invalid { border-color: var(--bad); }
-  video#recordingPlayer { margin-top: 10px; max-height: 260px; }
-  canvas#envelopeView { height: 120px; cursor: default; margin-top: 12px; }
   .status-running { color: var(--accent); }
   .status-failed { color: var(--bad); }
   .status-done { color: var(--good); }
+
+  /* Help: short explanations are tooltips on (i) icons, longer ones only show with "Show help". */
+  .info { display: inline-flex; align-items: center; justify-content: center; width: 15px; height: 15px; margin-left: 4px;
+    border: 1px solid var(--muted); border-radius: 50%; color: var(--muted); font: italic 600 10px/1 Georgia, serif;
+    cursor: help; vertical-align: middle; user-select: none; }
+  .info:hover, .info:focus { color: var(--text); border-color: var(--text); outline: none; }
+  .help { display: none; background: #1a2333; border: 1px solid #2b3d5c; border-radius: 6px; padding: 8px 10px;
+    color: #b9c6dc; font-size: 12px; line-height: 1.5; margin: 10px 0 0; }
+  body.show-help .help:not([hidden]) { display: block; }
+
+  /* Tracks: a compact list; clicking a track opens its settings below it. */
+  #trackRows tr[data-track]:not(.empty) { cursor: pointer; }
+  #trackRows tr[data-track]:not(.empty):hover td { background: rgba(255, 255, 255, 0.03); }
+  #trackRows tr.selected td, #trackRows tr.detail td { background: rgba(79, 140, 255, 0.08); }
+  #trackRows tr.detail td { border-top: none; padding: 4px 12px 14px 34px; }
+  #trackRows td.summary { color: var(--muted); font-size: 12px; }
+  .chevron { background: none; border: none; padding: 2px 6px; color: var(--muted); transition: transform .15s; }
+  .chevron.open { transform: rotate(90deg); }
+  .track-detail { display: flex; flex-wrap: wrap; gap: 12px 32px; }
+  .track-detail > div { flex: 1 1 260px; min-width: 0; }
+  canvas#envelopeView { height: 100px; cursor: default; margin-top: 10px; }
+
+  /* Instrument badge and dialog */
+  .badge { display: inline-flex; align-items: center; gap: 8px; padding: 6px 6px 6px 12px; transition: filter .15s, box-shadow .15s; }
+  .badge:hover { filter: brightness(1.3); }
+  .badge:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--accent); }
+  .badge-ok { background: #1c2a22; border-color: #2f5a3e; }
+  .badge-ok #instrumentIcon { color: var(--good); font-weight: 700; }
+  .badge-warn { background: #2e2418; border-color: #6b4a22; }
+  .badge-warn #instrumentIcon { color: var(--warn); font-weight: 700; }
+  /* The part that says "this opens something": a separate, colored action on the right. */
+  .badge-action { margin-left: 4px; padding: 2px 10px; border-left: 1px solid rgba(255, 255, 255, 0.15);
+    color: #7fa8ff; font-weight: 600; }
+  .badge-action::after { content: ' ›'; }
+  .badge:hover .badge-action { text-decoration: underline; }
+  .badge-warn .badge-action { color: #ffb86b; }
+  dialog#instrumentDialog { background: var(--panel); color: var(--text); border: 1px solid #3a3f4b; border-radius: 12px;
+    padding: 18px 22px; width: min(1000px, calc(100% - 40px)); }
+  dialog::backdrop { background: rgba(8, 9, 12, 0.72); }
+  .dialog-head { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; }
+  .dialog-head h2 { flex-grow: 1; font-size: 17px; text-transform: none; letter-spacing: 0; color: var(--text); margin: 0; }
+  .dialog-cols { display: flex; flex-wrap: wrap; gap: 24px; }
+  .dialog-cols > div { flex: 1 1 380px; min-width: 0; }
+  .step-title { display: flex; align-items: center; gap: 10px; font-weight: 600; margin: 18px 0 8px; }
+  .step-title:first-child { margin-top: 0; }
+  .step { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; border-radius: 50%;
+    background: #2d6be0; color: #fff; font-size: 12px; flex-shrink: 0; }
+  video#recordingPlayer { margin-top: 10px; max-height: 300px; }
 </style>
 </head>
 <body>
@@ -61,163 +107,96 @@
   <button id="uploadButton">Add MIDI file…</button>
   <input id="uploadInput" type="file" accept=".mid,.midi" hidden>
   <span id="songInfo" class="hint"></span>
+  <span class="spacer"></span>
+  <button id="instrumentButton" class="badge badge-warn" title="Open the instrument recording (video and timestamps), used for every MIDI file">
+    <span id="instrumentIcon">!</span><span id="instrumentText">Instrument</span>
+    <span id="instrumentAction" class="badge-action">Set up…</span>
+  </button>
+  <label title="Show explanations under each section"><input id="showHelp" type="checkbox"> Show help</label>
 </header>
 
 <main>
   <div>
     <section>
-      <h2>1. Tracks</h2>
+      <h2>Tracks</h2>
       <div class="table-scroll">
       <table>
         <thead>
-          <tr>
-            <th>Use</th><th>#</th><th>Name</th><th>Notes</th><th>Range</th>
-            <th title="Extra semitones for this track, added to 'Transpose all tracks'">Transpose</th>
-            <th title="Volume in the mix of several tracks (1 = unchanged, 0.6 = 40% quieter)">Volume</th>
-            <th title="Notes to remove from this track, e.g. G3, F#2 or Bb. A name without octave removes it in every octave.">Exclude notes</th>
-            <th title="Attack / decay / sustain / release of this track. Click a track to edit it.">Envelope</th>
-          </tr>
+          <tr><th>Use</th><th>Track</th><th>Notes</th><th>Range</th><th>Changes</th><th></th></tr>
         </thead>
         <tbody id="trackRows"></tbody>
       </table>
       </div>
-      <p id="hiddenTracksHint" class="hint" hidden></p>
-      <p class="hint">
+      <p id="hiddenTracksHint" class="help" hidden></p>
+      <p class="help">
+        Click a track to change its volume, transposition, excluded notes and envelope.
         Several tracks become a split-screen video; volume only matters then.
-        Exclude notes, e.g. <code>G3, F#</code>: a name without octave removes that note in every octave.
         Drum tracks have no pitch and are ignored unless "Include drums" is on.
-        Click a track to edit its envelope (ADSR).
       </p>
     </section>
 
     <section>
-      <div class="tabs">
-        <button class="active" data-tab="settingsTab">2. Settings</button>
-        <button data-tab="envelopeTab">Envelope (ADSR)</button>
-        <button data-tab="recordingTab">Instrument recording</button>
+      <div class="tabs" role="tablist">
+        <button role="tab" data-tab="songTab" class="active">Song settings</button>
+        <button role="tab" data-tab="videoTab">Video settings</button>
       </div>
-      <div id="settingsTab">
+      <div id="videoTab" hidden>
+        <div class="grid">
+          <label for="holdLastFrame">Keep picture during pauses</label>
+          <span><input id="holdLastFrame" type="checkbox"><span class="info" tabindex="0" title="Between two notes, keep showing the last picture until the next note starts, instead of a black screen. Stops flickering when notes have very short pauses. The sound is not changed.">i</span></span>
+        </div>
+        <p class="help">
+          Without this, every pause in the song shows a black screen. When notes are separated by very short pauses,
+          that makes the video flicker.
+        </p>
+      </div>
+      <div id="songTab">
       <div class="grid">
         <label for="transpose">Transpose all tracks</label>
-        <span><input id="transpose" type="number" step="1"> semitones <span class="hint">(12 = one octave up)</span></span>
-
-        <label for="sampleOffset">Sample offset</label>
-        <span><input id="sampleOffset" type="number" step="0.01"> s <span class="hint">(start each recorded note later, e.g. to skip the pick attack)</span></span>
+        <span><input id="transpose" type="number" step="1"> semitones<span class="info" tabindex="0" title="12 = one octave up">i</span></span>
 
         <label for="bpmOffset">Tempo change</label>
         <span><input id="bpmOffset" type="number" step="1"> BPM <span id="bpmInfo" class="hint"></span></span>
 
-        <label for="includeDrums">Include drums</label>
-        <span><input id="includeDrums" type="checkbox"> <span class="hint">(notes on MIDI channel 10)</span></span>
-
         <label for="chords">Play chords</label>
-        <span><input id="chords" type="checkbox"> <span class="hint">(hear every note that is played; the picture shows the highest note)</span></span>
-
-        <label for="balanceChords">Balance chord volume</label>
-        <span><input id="balanceChords" type="checkbox"> <span class="hint">(notes played together get quieter, so chords are about as loud as single notes)</span></span>
-
-        <label for="outputName">Output file</label>
-        <span>output/<input id="outputName" placeholder="name of the MIDI file" style="width: 200px">.mp4</span>
+        <span><input id="chords" type="checkbox"><span class="info" tabindex="0" title="Hear every note that is played; the picture shows the highest note">i</span></span>
       </div>
-      </div>
-      <div id="recordingTab" hidden>
+      <details id="advancedSettings">
+        <summary>Advanced</summary>
         <div class="grid">
-          <label for="videoPath">Video</label>
-          <span>
-            <input id="videoPath" list="videoList" style="width: 240px">
-            <button id="videoUploadButton">Upload video…</button>
-            <input id="videoUploadInput" type="file" accept="video/*,.mkv" hidden>
-            <datalist id="videoList"></datalist>
-          </span>
-          <label for="timestampsPath">Timestamps</label>
-          <span><input id="timestampsPath" style="width: 240px"> <span class="hint">.txt file in the project folder; a new name creates it</span></span>
-          <label for="basePitch">First recorded note</label>
-          <span><input id="basePitch" type="number" step="1"> MIDI number <span class="hint">(60 = C4, 62 = D4)</span></span>
+          <label for="sampleOffset">Sample offset</label>
+          <span><input id="sampleOffset" type="number" step="0.01"> s<span class="info" tabindex="0" title="Start each recorded note later, e.g. to skip the pick attack">i</span></span>
+
+          <label for="balanceChords">Balance chord volume</label>
+          <span><input id="balanceChords" type="checkbox"><span class="info" tabindex="0" title="Notes played together get quieter, so chords are about as loud as single notes. Only with &quot;Play chords&quot;.">i</span></span>
+
+          <label for="includeDrums">Include drums</label>
+          <span><input id="includeDrums" type="checkbox"><span class="info" tabindex="0" title="Notes on MIDI channel 10">i</span></span>
+
+          <label for="outputName">Output file</label>
+          <span>output/<input id="outputName" placeholder="name of the MIDI file" style="width: 200px">.mp4</span>
         </div>
-        <span id="uploadStatus" class="hint"></span>
-        <video id="recordingPlayer" controls preload="metadata"></video>
-        <div class="row">
-          <button id="detectButton" class="primary" title="Listen to the recording and find where each note starts">Detect timestamps</button>
-          <label>Sensitivity
-            <select id="detectSensitivity">
-              <option value="0.25">low (noisy recording)</option>
-              <option value="0.5" selected>normal</option>
-              <option value="0.75">high (quiet notes)</option>
-            </select>
-          </label>
-          <span id="detectStatus" class="hint"></span>
-        </div>
-        <details id="detectWarningsBox" hidden><summary id="detectWarningsSummary"></summary><pre id="detectWarnings" style="white-space: pre-wrap; font-size: 12px; margin: 6px 0 0"></pre></details>
-        <div class="row">
-          <button id="insertTimeButton" title="Insert the player's current time as a new line below the cursor">Insert current time</button>
-          <button id="playLineButton" title="Play the recording of the timestamp under the cursor, up to the next one">Play note at cursor</button>
-        </div>
-        <p class="hint">
-          One start time in seconds per line, one recorded note each, going up a semitone at a time from the first recorded note.
-          Pause the video where a note starts and click <b>Insert current time</b>, or let <b>Detect timestamps</b> find them
-          (the recording should play one note at a time, going up). Text after <code>#</code> is a comment.
-        </p>
-        <textarea id="timestampsText" rows="10" spellcheck="false"></textarea>
-        <div class="row">
-          <button id="saveTimestampsButton" class="primary">Save timestamps</button>
-          <button id="reloadTimestampsButton">Discard changes</button>
-          <span id="timestampsStatus" class="hint"></span>
-        </div>
+        <div class="row"><button id="resetButton">Reset settings for this file</button></div>
+      </details>
       </div>
-      <div id="envelopeTab" hidden>
-        <div class="row" style="margin: 0 0 10px">
-          <label>Track <select id="envelopeTrack"></select></label>
-          <span class="hint">or click a track in the list</span>
-        </div>
-        <div class="grid">
-          <label for="attack">Attack</label>
-          <span><input id="attack" type="range" min="0" max="1000" step="5"> <output id="attackValue"></output>
-            <span class="hint">fade in</span></span>
-
-          <label for="decay">Decay</label>
-          <span><input id="decay" type="range" min="0" max="2000" step="10"> <output id="decayValue"></output>
-            <span class="hint">fall to the sustain level</span></span>
-
-          <label for="sustain">Sustain</label>
-          <span><input id="sustain" type="range" min="0" max="100" step="1"> <output id="sustainValue"></output>
-            <span class="hint">volume while the note is held</span></span>
-
-          <label for="release">Release</label>
-          <span><input id="release" type="range" min="0" max="3000" step="10"> <output id="releaseValue"></output>
-            <span class="hint">fade out after the note ends</span></span>
-        </div>
-        <canvas id="envelopeView"></canvas>
-        <p class="hint">
-          Shapes the volume of every note. A <b>release</b> lets each note ring on under the next one instead of
-          stopping when its clip ends, so the video sounds less choppy (try 200–500 ms).
-          At 0 / 0 / 100% / 0 the notes sound as before. Each track has its own envelope.
-        </p>
-        <div class="row">
-          <button id="envelopeOffButton">Turn envelope off</button>
-          <button id="envelopeCopyButton">Use for all tracks</button>
-        </div>
-      </div>
-      <div class="row"><button id="resetButton">Reset settings for this file</button></div>
     </section>
   </div>
 
   <div>
     <section>
-      <h2>3. Preview and render</h2>
+      <h2>Preview and render</h2>
       <canvas id="timeline"></canvas>
       <div class="row">
         <label>Preview start <input id="previewStart" type="number" step="0.5" min="0"> s</label>
         <label>Length <input id="previewLength" type="number" step="1" min="1" max="600"> s</label>
         <span id="windowText" class="hint"></span>
       </div>
-      <div class="hint" style="margin-top: 4px">Click or drag on the timeline to choose which part to preview.</div>
-      <div class="row">
-        <label title="Render a new preview as soon as a setting changes"><input id="autoPreview" type="checkbox"> Auto preview</label>
-      </div>
+      <p class="help">Click or drag on the timeline to choose which part to preview.</p>
       <div class="row">
         <button id="previewButton" class="primary">Preview 10 s</button>
         <button id="renderButton">Render full video</button>
         <button id="cancelButton" hidden>Cancel</button>
+        <label title="Render a new preview as soon as a setting changes"><input id="autoPreview" type="checkbox"> Auto preview</label>
         <span id="statusText"></span>
       </div>
       <video id="player" controls hidden></video>
@@ -230,19 +209,127 @@
   </div>
 </main>
 
+<!-- Settings of the opened track; moved into the track list under the selected track. -->
+<div id="trackDetailHolder" hidden>
+  <div id="trackDetail" class="track-detail">
+    <div>
+      <div class="grid">
+        <label for="trackVolume">Volume</label>
+        <span><input id="trackVolume" type="number" step="0.1" min="0"><span class="info" tabindex="0" title="Volume in the mix of several tracks (1 = unchanged, 0.6 = 40% quieter)">i</span></span>
+
+        <label for="trackTranspose">Transpose</label>
+        <span><input id="trackTranspose" type="number" step="1"> semitones<span class="info" tabindex="0" title="Extra semitones for this track, added to &quot;Transpose all tracks&quot;">i</span></span>
+
+        <label for="trackExclude">Exclude notes</label>
+        <span><input id="trackExclude" placeholder="e.g. G3, F#" style="width: 140px"><span class="info" tabindex="0" title="Notes to remove from this track, e.g. G3, F#2 or Bb. A name without octave removes it in every octave.">i</span></span>
+      </div>
+    </div>
+    <div>
+      <div class="grid">
+        <label for="attack">Attack</label>
+        <span><input id="attack" type="range" min="0" max="1000" step="5"> <output id="attackValue"></output></span>
+        <label for="decay">Decay</label>
+        <span><input id="decay" type="range" min="0" max="2000" step="10"> <output id="decayValue"></output></span>
+        <label for="sustain">Sustain</label>
+        <span><input id="sustain" type="range" min="0" max="100" step="1"> <output id="sustainValue"></output></span>
+        <label for="release">Release</label>
+        <span><input id="release" type="range" min="0" max="3000" step="10"> <output id="releaseValue"></output></span>
+      </div>
+      <canvas id="envelopeView"></canvas>
+      <p class="help">
+        The envelope shapes the volume of every note: fade in (attack), fall to the sustain level (decay), and fade out
+        after the note ends (release). A <b>release</b> of 200–500 ms lets each note ring on under the next one, so the
+        video sounds less choppy. At 0 / 0 / 100% / 0 the notes sound as recorded.
+      </p>
+      <div class="row">
+        <button id="envelopeOffButton">Turn envelope off</button>
+        <button id="envelopeCopyButton">Use envelope for all tracks</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<dialog id="instrumentDialog" aria-labelledby="instrumentTitle">
+  <div class="dialog-head">
+    <h2 id="instrumentTitle">Instrument recording</h2>
+    <span class="hint">Used for every MIDI file</span>
+    <button id="instrumentClose" aria-label="Close">✕</button>
+  </div>
+  <div class="dialog-cols">
+    <div>
+      <div class="step-title"><span class="step">1</span>Video of the instrument</div>
+      <div class="row" style="margin-top: 0">
+        <input id="videoPath" list="videoList" style="flex: 1 1 200px" aria-label="Video">
+        <button id="videoUploadButton">Upload video…</button>
+        <input id="videoUploadInput" type="file" accept="video/*,.mkv" hidden>
+        <datalist id="videoList"></datalist>
+      </div>
+      <span id="uploadStatus" class="hint"></span>
+      <video id="recordingPlayer" controls preload="metadata"></video>
+
+      <div class="step-title"><span class="step">2</span>Find where each note starts</div>
+      <div class="row" style="margin-top: 0">
+        <button id="detectButton" class="primary" title="Listen to the recording and find where each note starts">Detect timestamps</button>
+        <label>Sensitivity
+          <select id="detectSensitivity">
+            <option value="0.25">low (noisy recording)</option>
+            <option value="0.5" selected>normal</option>
+            <option value="0.75">high (quiet notes)</option>
+          </select>
+        </label>
+      </div>
+      <p id="detectStatus" class="hint"></p>
+      <details id="detectWarningsBox" hidden><summary id="detectWarningsSummary"></summary><pre id="detectWarnings" style="white-space: pre-wrap; font-size: 12px; margin: 6px 0 0"></pre></details>
+      <p class="help">
+        The recording should play one note at a time, going up a semitone each. Detection fills in the timestamps;
+        check the lines marked "check", then save.
+      </p>
+    </div>
+    <div>
+      <div class="step-title"><span class="step">3</span>Check and save</div>
+      <div class="row" style="margin-top: 0">
+        <button id="insertTimeButton" title="Insert the player's current time as a new line below the cursor">Insert current time</button>
+        <button id="playLineButton" title="Play the recording of the timestamp under the cursor, up to the next one">Play note at cursor</button>
+      </div>
+      <textarea id="timestampsText" rows="14" spellcheck="false" style="margin-top: 10px" aria-label="Timestamps"></textarea>
+      <div class="row">
+        <button id="saveTimestampsButton" class="primary">Save timestamps</button>
+        <button id="reloadTimestampsButton">Discard changes</button>
+        <span id="timestampsStatus" class="hint"></span>
+      </div>
+      <p class="help">
+        One start time in seconds per line, one recorded note each, going up a semitone at a time from the first recorded
+        note. Pause the video where a note starts and click <b>Insert current time</b>. Text after <code>#</code> is a comment.
+      </p>
+      <details>
+        <summary>Timestamps file and first note</summary>
+        <div class="grid">
+          <label for="timestampsPath">Timestamps file</label>
+          <span><input id="timestampsPath" style="width: 240px"><span class="info" tabindex="0" title=".txt file in the project folder; a new name creates it">i</span></span>
+          <label for="basePitch">First recorded note</label>
+          <span><input id="basePitch" type="number" step="1"> MIDI number<span class="info" tabindex="0" title="60 = C4, 62 = D4. Detection sets it automatically.">i</span></span>
+        </div>
+      </details>
+    </div>
+  </div>
+</dialog>
+
 <script>
 const AUTO_PREVIEW_DELAY_MS = 600;
 const DEFAULTS = {
-  transpose: 12, sampleOffset: 0.06, bpmOffset: 0, includeDrums: false, chords: false, balanceChords: false, outputName: '',
+  transpose: 12, sampleOffset: 0.06, bpmOffset: 0, includeDrums: false, chords: false, balanceChords: false,
+  holdLastFrame: false, outputName: '',
   videoPath: 'assets/notes.mp4', timestampsPath: 'assets/notesTimestamps.txt', basePitch: 62, previewStart: 0,
   previewLength: 10, selectedTrack: null,
 };
 const ENVELOPE_DEFAULTS = { attack: 0, decay: 0, sustain: 100, release: 0 }; // ms, ms, %, ms (per track)
 const TRACK_DEFAULTS = { use: false, transpose: 0, volume: 1, exclude: '', ...ENVELOPE_DEFAULTS };
 const ENVELOPE_FIELDS = Object.keys(ENVELOPE_DEFAULTS);
-const GLOBAL_FIELDS = ['transpose', 'sampleOffset', 'bpmOffset', 'includeDrums', 'chords', 'balanceChords', 'outputName', 'videoPath', 'timestampsPath', 'basePitch', 'previewLength'];
+const GLOBAL_FIELDS = ['transpose', 'sampleOffset', 'bpmOffset', 'includeDrums', 'chords', 'balanceChords', 'holdLastFrame', 'outputName', 'videoPath', 'timestampsPath', 'basePitch', 'previewLength'];
 /** Fields that do not change how the preview sounds or looks. */
 const NO_PREVIEW_FIELDS = ['outputName'];
+/** Inputs of the opened track -> key in its track settings. */
+const TRACK_INPUTS = { trackVolume: 'volume', trackTranspose: 'transpose', trackExclude: 'exclude' };
 const COLORS = ['#4f8cff', '#ff9f43', '#5fd38d', '#e056fd', '#f9ca24', '#22d3ee', '#ff6b6b', '#a3a3ff'];
 const NATURAL_PITCH_CLASSES = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
 
@@ -374,6 +461,7 @@ async function reloadSong(path) {
   } catch (error) {
     song = null;
     $('songInfo').textContent = error.message;
+    $('trackDetailHolder').appendChild($('trackDetail'));
     $('trackRows').innerHTML = '';
     drawTimeline();
     return;
@@ -399,11 +487,35 @@ function fillGlobalFields() {
     if (input.type === 'checkbox') input.checked = settings[key]; else input.value = settings[key];
   }
   $('previewButton').textContent = `Preview ${previewSeconds()} s`;
-  refreshRecordingTab();
+  updateInstrumentBadge();
+  loadTimestamps();
+  if ($('instrumentDialog').open) loadRecordingPlayer();
+}
+
+// ---------- tracks ----------
+
+/** Short text for the "Changes" column, e.g. "vol 0.6 · +12 st · envelope". */
+function trackSummary(s) {
+  const parts = [];
+  if (Number(s.volume) !== 1) parts.push(`vol ${s.volume}`);
+  if (Number(s.transpose)) parts.push(`${s.transpose > 0 ? '+' : ''}${s.transpose} st`);
+  if ((s.exclude || '').trim()) {
+    parts.push(parseExclusions(s.exclude) === null
+      ? '<span class="bad">invalid exclude notes</span>'
+      : `without ${escapeHtml(s.exclude.trim())}`);
+  }
+  if (!isEnvelopeOff(s)) parts.push('envelope');
+  return parts.join(' · ');
+}
+
+function updateRowSummary(index) {
+  const cell = $('trackRows').querySelector(`tr[data-track="${index}"] td.summary`);
+  if (cell) cell.innerHTML = trackSummary(trackSettings(index));
 }
 
 function renderTracks() {
   const body = $('trackRows');
+  $('trackDetailHolder').appendChild($('trackDetail')); // keep it while the rows are rebuilt
   body.innerHTML = '';
 
   // Unnamed tracks without notes (usually tempo/settings tracks) are only counted, not listed.
@@ -418,51 +530,104 @@ function renderTracks() {
     const trackSetting = trackSettings(track.index);
     const hasNotes = track.noteCount > 0;
     const row = document.createElement('tr');
+    row.dataset.track = track.index;
     if (!hasNotes) row.className = 'empty';
     row.innerHTML = `
-      <td><input type="checkbox" data-key="use"></td>
-      <td>${track.index}</td>
+      <td><input type="checkbox" aria-label="Use this track"></td>
       <td><span class="swatch" style="background:${color(track.index)}"></span>${escapeHtml(track.name)}</td>
       <td>${hasNotes ? track.noteCount : 'no notes'}</td>
       <td>${track.range}</td>
-      <td><input type="number" step="1" data-key="transpose"></td>
-      <td><input type="number" step="0.1" min="0" data-key="volume"></td>
-      <td><input data-key="exclude" placeholder="e.g. G3, F#" style="width: 120px"></td>
-      <td class="envelope">${hasNotes ? envelopeSummary(trackSetting) : ''}</td>`;
-    row.dataset.track = track.index;
+      <td class="summary">${hasNotes ? trackSummary(trackSetting) : ''}</td>
+      <td>${hasNotes ? '<button class="chevron" aria-label="Track settings">▸</button>' : ''}</td>`;
+
+    const checkbox = row.querySelector('input');
+    checkbox.disabled = !hasNotes;
+    checkbox.checked = hasNotes && trackSetting.use;
+    checkbox.addEventListener('input', () => {
+      trackSetting.use = checkbox.checked;
+      saveSettings();
+      updateTimeline();
+      schedulePreview();
+    });
+
     if (hasNotes) {
-      // Clicking a track (not one of its inputs) opens its envelope settings.
+      // Clicking a track (not its checkbox) opens or closes its settings.
       row.addEventListener('click', event => {
         if (event.target.closest('input')) return;
         selectTrack(track.index);
-        showTab('envelopeTab');
-      });
-    }
-
-    for (const input of row.querySelectorAll('input')) {
-      const key = input.dataset.key;
-      input.disabled = !hasNotes;
-      if (input.type === 'checkbox') input.checked = hasNotes && trackSetting.use;
-      else input.value = trackSetting[key];
-      if (key === 'exclude') input.classList.toggle('invalid', parseExclusions(input.value) === null);
-
-      input.addEventListener('input', () => {
-        if (key === 'use') { trackSetting.use = input.checked; fillEnvelopeTrackList(); }
-        else if (key === 'exclude') {
-          trackSetting.exclude = input.value;
-          input.classList.toggle('invalid', parseExclusions(input.value) === null);
-        }
-        else trackSetting[key] = input.value === '' ? (key === 'volume' ? 1 : 0) : Number(input.value);
-        saveSettings();
-        updateTimeline();
-        schedulePreview();
       });
     }
 
     body.appendChild(row);
   }
 
-  fillEnvelopeTrackList();
+  placeTrackDetail();
+}
+
+/** The track whose settings are open, or null. */
+function selectedTrack() {
+  if (!song || settings.selectedTrack === null || settings.selectedTrack === undefined) return null;
+  return song.tracks.find(t => t.index === settings.selectedTrack && t.noteCount > 0) || null;
+}
+
+/** Opens the settings of a track, or closes them if they are already open. */
+function selectTrack(index) {
+  settings.selectedTrack = settings.selectedTrack === index ? null : index;
+  saveSettings();
+  placeTrackDetail();
+}
+
+/** Moves the track settings panel under the opened track, or hides it. */
+function placeTrackDetail() {
+  const detail = $('trackDetail');
+  $('trackDetailHolder').appendChild(detail);
+  $('trackRows').querySelector('tr.detail')?.remove();
+
+  const current = selectedTrack();
+  for (const row of $('trackRows').querySelectorAll('tr[data-track]')) {
+    const open = Number(row.dataset.track) === current?.index;
+    row.classList.toggle('selected', open);
+    row.querySelector('.chevron')?.classList.toggle('open', open);
+    row.querySelector('.chevron')?.setAttribute('aria-expanded', open);
+  }
+  const row = current && $('trackRows').querySelector(`tr[data-track="${current.index}"]`);
+  if (!row) return;
+
+  const detailRow = document.createElement('tr');
+  detailRow.className = 'detail';
+  const cell = detailRow.insertCell();
+  cell.colSpan = 6;
+  cell.appendChild(detail);
+  row.after(detailRow);
+  fillTrackDetail();
+}
+
+function fillTrackDetail() {
+  const current = selectedTrack();
+  if (!current) return;
+  const s = trackSettings(current.index);
+  for (const [id, key] of Object.entries(TRACK_INPUTS)) $(id).value = s[key];
+  $('trackExclude').classList.toggle('invalid', parseExclusions(s.exclude) === null);
+  for (const key of ENVELOPE_FIELDS) $(key).value = s[key];
+  updateEnvelopeView();
+}
+
+for (const [id, key] of Object.entries(TRACK_INPUTS)) {
+  $(id).addEventListener('input', () => {
+    const current = selectedTrack();
+    if (!current) return;
+    const s = trackSettings(current.index);
+    const input = $(id);
+    if (key === 'exclude') {
+      s.exclude = input.value;
+      input.classList.toggle('invalid', parseExclusions(input.value) === null);
+    }
+    else s[key] = input.value === '' ? (key === 'volume' ? 1 : 0) : Number(input.value);
+    saveSettings();
+    updateRowSummary(current.index);
+    updateTimeline();
+    if (s.use) schedulePreview();
+  });
 }
 
 // ---------- timeline ----------
@@ -581,57 +746,6 @@ function formatMilliseconds(ms) {
 
 const isEnvelopeOff = e => e.attack <= 5 && e.release <= 5 && (e.sustain >= 100 || e.decay <= 0);
 
-/** Short two-line HTML for the track list, e.g. "A 10 D 100" / "S 80% R 300". */
-function envelopeSummary(e) {
-  return isEnvelopeOff(e) ? 'off'
-    : `A ${Math.round(e.attack)} D ${Math.round(e.decay)}<br>S ${Math.round(e.sustain)}% R ${Math.round(e.release)}`;
-}
-
-/** The track whose envelope is shown: the chosen one, else the first used track, else the first track with notes. */
-function selectedTrack() {
-  if (!song) return null;
-  const withNotes = song.tracks.filter(t => t.noteCount > 0);
-  return withNotes.find(t => t.index === settings.selectedTrack)
-    || usedTracks()[0] || withNotes[0] || null;
-}
-
-function selectTrack(index) {
-  settings.selectedTrack = index;
-  saveSettings();
-  fillEnvelopeTrackList();
-}
-
-function showTab(id) {
-  for (const button of document.querySelectorAll('.tabs button')) {
-    button.classList.toggle('active', button.dataset.tab === id);
-    $(button.dataset.tab).hidden = button.dataset.tab !== id;
-  }
-  drawEnvelope();
-  refreshRecordingTab();
-}
-
-function fillEnvelopeTrackList() {
-  const select = $('envelopeTrack');
-  select.innerHTML = '';
-  const current = selectedTrack();
-  for (const track of song ? song.tracks.filter(t => t.noteCount > 0) : []) {
-    const used = settings.tracks[track.index]?.use;
-    select.add(new Option(`${track.index}: ${track.name}${used ? '' : ' (not used)'}`, track.index));
-  }
-  if (current) select.value = current.index;
-  for (const row of $('trackRows').children) row.classList.toggle('selected', Number(row.dataset.track) === current?.index);
-  fillEnvelopeFields();
-}
-
-function fillEnvelopeFields() {
-  const current = selectedTrack();
-  for (const key of ENVELOPE_FIELDS) {
-    $(key).disabled = !current;
-    $(key).value = current ? trackSettings(current.index)[key] : ENVELOPE_DEFAULTS[key];
-  }
-  updateEnvelopeView();
-}
-
 function currentEnvelope() {
   const current = selectedTrack();
   return current ? trackSettings(current.index) : ENVELOPE_DEFAULTS;
@@ -644,8 +758,7 @@ function updateEnvelopeView() {
   $('sustainValue').textContent = `${Math.round(e.sustain)} %`;
   $('releaseValue').textContent = formatMilliseconds(e.release);
   const current = selectedTrack();
-  const cell = current && $('trackRows').querySelector(`tr[data-track="${current.index}"] td.envelope`);
-  if (cell) cell.innerHTML = envelopeSummary(e);
+  if (current) updateRowSummary(current.index);
   drawEnvelope();
 }
 
@@ -654,7 +767,7 @@ function drawEnvelope() {
   const view = $('envelopeView');
   const ratio = window.devicePixelRatio || 1;
   const width = view.clientWidth, height = view.clientHeight;
-  if (!width || !settings) return; // hidden tab
+  if (!width || !settings) return; // no track opened
   view.width = width * ratio;
   view.height = height * ratio;
   const context = view.getContext('2d');
@@ -691,12 +804,6 @@ function drawEnvelope() {
   context.stroke();
 }
 
-for (const tabButton of document.querySelectorAll('.tabs button')) {
-  tabButton.addEventListener('click', () => showTab(tabButton.dataset.tab));
-}
-
-$('envelopeTrack').addEventListener('change', event => selectTrack(Number(event.target.value)));
-
 for (const key of ENVELOPE_FIELDS) {
   $(key).addEventListener('input', event => {
     const current = selectedTrack();
@@ -713,7 +820,7 @@ $('envelopeOffButton').addEventListener('click', () => {
   if (!current) return;
   Object.assign(trackSettings(current.index), ENVELOPE_DEFAULTS);
   saveSettings();
-  fillEnvelopeFields();
+  fillTrackDetail();
   if (trackSettings(current.index).use) schedulePreview();
 });
 
@@ -741,6 +848,14 @@ let playLineEnd = null;
 const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
 const noteName = pitch => `${NOTE_NAMES[((pitch % 12) + 12) % 12]}${Math.floor(pitch / 12) - 1}`;
 
+$('instrumentButton').addEventListener('click', () => {
+  $('instrumentDialog').showModal();
+  loadRecordingPlayer();
+  loadTimestamps();
+});
+$('instrumentClose').addEventListener('click', () => $('instrumentDialog').close());
+$('instrumentDialog').addEventListener('close', () => $('recordingPlayer').pause());
+
 async function loadVideoList() {
   try {
     const { videos } = await api('/api/recordings');
@@ -763,6 +878,9 @@ function loadRecordingPlayer() {
 /** Removes # comments, like the server does. */
 const stripComments = text => text.split('\n').map(line => line.split('#')[0]).join('\n');
 
+/** Number of "# MISSING" lines that detection left to fill in. */
+const countMissing = text => (text.match(/^\s*#\s*MISSING/gm) || []).length;
+
 /** Parses the editor text like the server does. Returns { values } or { error }. */
 function parseTimestampText(text) {
   const values = [];
@@ -778,7 +896,8 @@ function parseTimestampText(text) {
 }
 
 function updateTimestampsStatus(message) {
-  const { values, error } = parseTimestampText($('timestampsText').value);
+  const text = $('timestampsText').value;
+  const { values, error } = parseTimestampText(text);
   $('timestampsText').classList.toggle('invalid', !!error);
   const status = $('timestampsStatus');
   if (message) status.textContent = message;
@@ -786,11 +905,34 @@ function updateTimestampsStatus(message) {
   else if (!values.length) status.textContent = 'No timestamps yet.';
   else {
     const base = Math.round(settings?.basePitch ?? 62);
-    const missing = ($('timestampsText').value.match(/^\s*#\s*MISSING/gm) || []).length;
+    const missing = countMissing(text);
     status.textContent = `${values.length} note(s): ${noteName(base)} – ${noteName(base + values.length - 1)}`
       + (missing ? ` · ${missing} MISSING line(s) to fill in` : '')
       + (timestampsDirty ? ' (not saved)' : '');
   }
+  updateInstrumentBadge();
+}
+
+/** The header button sums up the instrument recording and turns orange when something needs attention. */
+function updateInstrumentBadge() {
+  const text = $('timestampsText').value;
+  const { values, error } = parseTimestampText(text);
+  let ok = false, summary;
+  if (!(settings?.videoPath || '').trim()) summary = 'choose a video';
+  else if (error) summary = 'timestamps have an error';
+  else if (!values.length) summary = 'no timestamps yet';
+  else {
+    const base = Math.round(settings?.basePitch ?? 62);
+    const missing = countMissing(text);
+    summary = `${noteName(base)} – ${noteName(base + values.length - 1)} · ${values.length} notes`;
+    if (missing) summary += ` · ${missing} missing`;
+    else if (timestampsDirty) summary += ' · not saved';
+    else ok = true;
+  }
+  $('instrumentButton').className = 'badge ' + (ok ? 'badge-ok' : 'badge-warn');
+  $('instrumentIcon').textContent = ok ? '✓' : '!';
+  $('instrumentText').textContent = 'Instrument: ' + summary;
+  $('instrumentAction').textContent = ok ? 'Change…' : 'Set up…';
 }
 
 async function loadTimestamps(force = false) {
@@ -896,7 +1038,7 @@ $('detectButton').addEventListener('click', async () => {
       fillGlobalFields();
     }
     $('detectStatus').textContent = `Found ${result.found} note(s)`
-      + (result.basePitch !== null ? `, first note ${noteName(result.basePitch)} (set as first recorded note)` : '')
+      + (result.basePitch !== null ? `, first note ${noteName(result.basePitch)}` : '')
       + (result.missing ? `, ${result.missing} missing` : '')
       + '. Check the lines marked "check" with Play note at cursor, then save.';
     const box = $('detectWarningsBox');
@@ -913,7 +1055,7 @@ $('detectButton').addEventListener('click', async () => {
 
 $('reloadTimestampsButton').addEventListener('click', () => loadTimestamps(true));
 
-$('videoPath').addEventListener('change', loadRecordingPlayer);
+$('videoPath').addEventListener('change', () => { loadRecordingPlayer(); updateInstrumentBadge(); });
 $('timestampsPath').addEventListener('change', () => {
   if (timestampsDirty && !confirm('Discard the unsaved timestamps?')) return;
   timestampsDirty = false;
@@ -964,13 +1106,6 @@ $('videoUploadInput').addEventListener('change', async () => {
     $('videoUploadButton').disabled = false;
   }
 });
-
-/** Called when the tab is opened or the song (and with it the settings) changes. */
-function refreshRecordingTab() {
-  if ($('recordingTab').hidden || !settings) return;
-  loadRecordingPlayer();
-  loadTimestamps();
-}
 
 // ---------- auto preview ----------
 
@@ -1030,6 +1165,7 @@ async function startRender(preview, auto = false) {
     includeDrums: settings.includeDrums,
     chords: settings.chords,
     balanceChords: settings.chords && settings.balanceChords,
+    holdLastFrame: settings.holdLastFrame,
     previewLength: previewSeconds(),
     outputName: settings.outputName,
     videoPath: settings.videoPath,
@@ -1190,6 +1326,30 @@ $('previewButton').addEventListener('click', () => startRender(true));
 $('renderButton').addEventListener('click', () => startRender(false));
 $('cancelButton').addEventListener('click', () => api('/api/cancel', { method: 'POST' }).catch(() => { }));
 $('openFolderButton').addEventListener('click', () => api('/api/open-output-folder', { method: 'POST' }).catch(() => { }));
+
+function showSettingsTab(id) {
+  for (const button of document.querySelectorAll('.tabs button')) {
+    const active = button.dataset.tab === id;
+    button.classList.toggle('active', active);
+    button.setAttribute('aria-selected', active);
+    $(button.dataset.tab).hidden = !active;
+  }
+  localStorage.setItem('midi2vidi:settingsTab', id);
+}
+for (const button of document.querySelectorAll('.tabs button')) {
+  button.addEventListener('click', () => showSettingsTab(button.dataset.tab));
+}
+showSettingsTab(localStorage.getItem('midi2vidi:settingsTab') === 'videoTab' ? 'videoTab' : 'songTab');
+
+// Help texts and the "Advanced" section remember whether they were open.
+$('showHelp').checked = localStorage.getItem('midi2vidi:showHelp') === 'true';
+document.body.classList.toggle('show-help', $('showHelp').checked);
+$('showHelp').addEventListener('change', event => {
+  localStorage.setItem('midi2vidi:showHelp', event.target.checked);
+  document.body.classList.toggle('show-help', event.target.checked);
+});
+$('advancedSettings').open = localStorage.getItem('midi2vidi:advancedOpen') === 'true';
+$('advancedSettings').addEventListener('toggle', event => localStorage.setItem('midi2vidi:advancedOpen', event.target.open));
 
 loadFileList().catch(error => { $('songInfo').textContent = error.message; });
 loadVideoList();

@@ -13,6 +13,7 @@ using Midi2Vidi.Video;
 //                 [--preview-start <seconds>]   render only 15 seconds starting there
 //                 [--chords]                    hear every note of a chord (the picture shows the highest note)
 //                 [--balance-chords]            with --chords: notes sounding together are made quieter
+//                 [--hold-frame]                pauses keep the last picture instead of turning black (no flicker)
 //                 [--adsr <attack>,<decay>,<sustain>,<release>]  note envelope, e.g. 0.01,0.1,0.8,0.3
 //                                               (seconds, sustain level 0..1, seconds; the release lets notes ring on)
 //                 [--track-adsr <track>=<attack>,<decay>,<sustain>,<release>]  envelope for one track (repeatable)
@@ -161,6 +162,7 @@ internal sealed class CommandLineOptions
                 case "--include-drums": settings.IncludeDrums = true; break;
                 case "--chords": settings.ChordMode = true; break;
                 case "--balance-chords": settings.BalanceChordVolume = true; break;
+                case "--hold-frame": settings.HoldLastFrame = true; break;
                 case "--adsr": settings.Envelope = AdsrEnvelope.Parse(NextValue()); break;
                 case "--track-adsr":
                     // "1=0.01,0.1,0.8,0.3": envelope for track 1 only. Repeat the option for more tracks.

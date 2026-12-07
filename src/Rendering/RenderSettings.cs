@@ -46,6 +46,12 @@ public sealed class RenderSettings
     public bool BalanceChordVolume { get; set; }
 
     /// <summary>
+    /// Keep showing the last frame of a note during the pause until the next note, instead of a black screen.
+    /// Avoids flickering when notes are separated by very short pauses. The sound is not changed.
+    /// </summary>
+    public bool HoldLastFrame { get; set; }
+
+    /// <summary>
     /// Attack/decay/sustain/release of every note, for tracks without their own entry in <see cref="TrackEnvelopes"/>.
     /// The release lets notes ring on instead of stopping abruptly.
     /// </summary>

@@ -186,7 +186,11 @@ public static class RenderPipeline
                 : Path.ChangeExtension(DefaultOutputName(midiPath, trackIndices), null) + "_preview.mp4");
 
         var cacheRoot = Path.Combine(projectDirectory, ".cache");
-        var renderer = new VideoRenderer(videoPath, videoInfo, sampleLibrary, cacheRoot);
+        var renderer = new VideoRenderer(videoPath, videoInfo, sampleLibrary, cacheRoot, settings.HoldLastFrame);
+        if (settings.HoldLastFrame)
+        {
+            Console.WriteLine("Pauses between notes keep the last picture instead of turning black.");
+        }
 
         var useChords = settings.ChordMode;
         var envelopes = trackIndices.Distinct().ToDictionary(index => index, index => settings.EnvelopeFor(index).Validated());

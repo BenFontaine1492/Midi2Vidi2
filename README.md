@@ -135,6 +135,7 @@ A `Makefile` wraps these commands as well (`make render MIDI=... TRACK=1`, `make
 | `--include-drums` | off | Also use notes on the drum channel (10) |
 | `--chords` | off | Hear every note of a chord. The picture still shows the highest note |
 | `--balance-chords` | off | With `--chords`: notes sounding together get quieter, so chords are about as loud as single notes |
+| `--hold-frame` | off | Pauses between notes keep showing the last picture instead of a black screen, so short pauses do not flicker. The sound is unchanged |
 | `--adsr <a>,<d>,<s>,<r>` | `0,0,1,0` (off) | Note envelope: attack, decay and release in seconds, sustain level 0..1, e.g. `0.01,0.1,0.8,0.3` |
 | `--track-adsr <track>=<a>,<d>,<s>,<r>` | | Envelope for one track, overrides `--adsr`. Repeat for several tracks |
 | `--preview-start <seconds>` | | Render only a preview, starting there (written to `output/<name>_preview.mp4`) |
