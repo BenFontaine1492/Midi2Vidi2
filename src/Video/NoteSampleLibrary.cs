@@ -55,13 +55,26 @@ public sealed class NoteSampleLibrary
 
     public IReadOnlyList<NoteSample> Samples => samples;
 
-    public static List<double> ReadTimestampsFile(string path)
+    public static List<double> ReadTimestampsFile(string path) => ParseTimestamps(File.ReadAllText(path));
+
+    /// <summary>
+    /// Accepts values separated by commas, semicolons, whitespace or newlines (a trailing comma is fine).
+    /// Throws a readable error for anything that is not a number.
+    /// </summary>
+    public static List<double> ParseTimestamps(string text)
     {
-        // Accepts values separated by commas, semicolons, whitespace or newlines (a trailing comma is fine).
-        return File.ReadAllText(path)
-            .Split(new[] { ',', ';', '\n', '\r', ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries)
-            .Select(token => double.Parse(token, NumberStyles.Float, CultureInfo.InvariantCulture))
-            .ToList();
+        var result = new List<double>();
+        foreach (var token in text.Split(new[] { ',', ';', '\n', '\r', ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (!double.TryParse(token, NumberStyles.Float, CultureInfo.InvariantCulture, out var value))
+            {
+                throw new FormatException($"Timestamp #{result.Count + 1} is not a number: '{token}' (use a dot as decimal separator).");
+            }
+
+            result.Add(value);
+        }
+
+        return result;
     }
 
     /// <summary>

@@ -3,3 +3,5 @@ bin
 output/
 .cache/
 tools/ffmpeg/
+midiFiles
+recordings/

@@ -1,6 +1,7 @@
 using System.Globalization;
 using Midi2Vidi.Gui;
 using Midi2Vidi.Rendering;
+using Midi2Vidi.Video;
 
 // Usage:
 //   dotnet run -- --gui [--port <number>]       start the GUI in the browser (same as `make startup`)
@@ -12,6 +13,10 @@ using Midi2Vidi.Rendering;
 //                 [--preview-start <seconds>]   render only 15 seconds starting there
 //                 [--chords]                    hear every note of a chord (the picture shows the highest note)
 //                 [--balance-chords]            with --chords: notes sounding together are made quieter
+//                 [--adsr <attack>,<decay>,<sustain>,<release>]  note envelope, e.g. 0.01,0.1,0.8,0.3
+//                                               (seconds, sustain level 0..1, seconds; the release lets notes ring on)
+//                 [--track-adsr <track>=<attack>,<decay>,<sustain>,<release>]  envelope for one track (repeatable)
+//                 [--preview-length <seconds>]  length of the preview (default 10)
 
 CultureInfo.DefaultThreadCurrentCulture = CultureInfo.InvariantCulture;
 CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
@@ -125,6 +130,22 @@ internal sealed class CommandLineOptions
                 case "--include-drums": settings.IncludeDrums = true; break;
                 case "--chords": settings.ChordMode = true; break;
                 case "--balance-chords": settings.BalanceChordVolume = true; break;
+                case "--adsr": settings.Envelope = AdsrEnvelope.Parse(NextValue()); break;
+                case "--track-adsr":
+                    // "1=0.01,0.1,0.8,0.3": envelope for track 1 only. Repeat the option for more tracks.
+                    {
+                        var entry = NextValue();
+                        var separator = entry.IndexOf('=');
+                        if (separator <= 0 || !int.TryParse(entry[..separator], NumberStyles.Integer, CultureInfo.InvariantCulture, out var trackIndex))
+                        {
+                            throw new ArgumentException($"--track-adsr expects <track>=<attack>,<decay>,<sustain>,<release>, e.g. 1=0.01,0.1,0.8,0.3 (got '{entry}').");
+                        }
+
+                        settings.TrackEnvelopes[trackIndex] = AdsrEnvelope.Parse(entry[(separator + 1)..]);
+                    }
+
+                    break;
+                case "--preview-length": settings.PreviewLengthSeconds = double.Parse(NextValue(), CultureInfo.InvariantCulture); break;
                 case "--list-tracks": options.ListTracksOnly = true; break;
                 default: throw new ArgumentException($"Unknown argument: {name}");
             }

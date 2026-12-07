@@ -23,9 +23,10 @@ make startup
 This starts the app and opens it in your browser (at `http://127.0.0.1:5180`). Press **Ctrl+C** in the terminal to stop it.
 
 1. **MIDI file**: pick a file from `midiFiles/`, or click **Add MIDI file…** to copy one there. Its name is cleaned up automatically.
-2. **Tracks**: tick the tracks to use. Several tracks become a split-screen video. Per track you can set an extra transpose, the volume in the mix, and notes to remove (e.g. `G3, F#`).
-3. **Settings**: transpose, sample offset, tempo change, drums, chords and the output file name. With **Play chords** every note of a chord can be heard, while the picture still shows the highest note. **Balance chord volume** makes notes played together quieter, so chords are about as loud as single notes. The recording (video, timestamps, first note) is under **Instrument recording**.
-4. **Preview**: click or drag on the timeline to choose 15 seconds, then click **Preview 15 s**. The preview plays in the page. Change any setting and preview again until it sounds right.
+2. **Tracks**: tick the tracks to use. Several tracks become a split-screen video. Per track you can set an extra transpose, the volume in the mix, and notes to remove (e.g. `G3, F#`). Click a track to open its envelope (ADSR).
+3. **Settings**: transpose, sample offset, tempo change, drums, chords and the output file name. With **Play chords** every note of a chord can be heard, while the picture still shows the highest note. **Balance chord volume** makes notes played together quieter, so chords are about as loud as single notes. The recording (video, timestamps, first note) is set in the **Instrument recording** tab. There you can **upload your own video** (it is copied to `recordings/`), watch it, and **edit the timestamps** file: pause the video where a note starts and click **Insert current time**; **Play note at cursor** plays one note to check it. Saving a new file name creates it.
+   The **Envelope (ADSR)** tab shapes the volume of the notes of one track (pick it there or click it in the track list) with sliders: **Attack** (fade in), **Decay** (fall to the sustain level), **Sustain** (volume while the note is held) and **Release** (fade out after the note ends). A release lets each note ring on under the next one, so the video no longer sounds choppy. **Use for all tracks** copies the envelope to every track.
+4. **Preview**: click or drag on the timeline to choose the part to preview (10 seconds by default, change it under **Length**). With **Auto preview** on, every change of a setting renders a new preview automatically (a running preview is restarted; a full render is never interrupted). Otherwise click **Preview**.
 5. **Render full video** writes the whole song to `output/`.
 
 The settings are remembered per MIDI file in the browser. Rendered clips are cached, so later previews and the full render are faster.
@@ -112,13 +113,16 @@ dotnet run -- --midi midiFiles/dragonforce.mid --track 2 --out output/dragonforc
 | `--sample-offset <seconds>` | `0` | Start every recorded clip later (positive) or earlier (negative), e.g. `0.06` to skip the pick attack |
 | `--bpm-offset <bpm>` | `0` | Change the tempo, e.g. `-20` = 20 BPM slower; the whole song is stretched |
 | `--list-tracks` | | Only print the tracks, don't render |
-| `--preview-start <seconds>` | | Render only 15 seconds, starting there (written to `output/<name>_preview.mp4`) |
+| `--preview-start <seconds>` | | Render only a preview (10 seconds, see `--preview-length`), starting there (written to `output/<name>_preview.mp4`) |
 | `--gui` | | Start the GUI in the browser (`make startup`) |
 | `--port <number>` | `5180` | Port for the GUI. If it is taken, a free one is used |
 | `--out <file>` | `output/<midi name>.mp4` | Where to save the video |
 | `--include-drums` | off | Also use notes on the drum channel (10) |
 | `--chords` | off | Hear every note of a chord. The picture still shows the highest note |
 | `--balance-chords` | off | With `--chords`: notes sounding together get quieter (1/√n), so chords are about as loud as single notes. Without it a limiter only catches the peaks |
+| `--adsr <a>,<d>,<s>,<r>` | `0,0,1,0` (off) | Note envelope: attack, decay and release in seconds, sustain level 0..1, e.g. `0.01,0.1,0.8,0.3`. The release lets notes ring on after they end (`make render ... ADSR=0,0,1,0.3`) |
+| `--track-adsr <track>=<a>,<d>,<s>,<r>` | | Envelope for one track, overrides `--adsr`. Repeat the option for several tracks, e.g. `--track-adsr 1=0,0,1,0.4` |
+| `--preview-length <seconds>` | `10` | Length of the preview rendered with `--preview-start` |
 | `--video <file>` | `assets/notes.mp4` | Recording of the individual notes |
 | `--timestamps <file>` | `assets/notesTimestamps.txt` | Start time of each note in that recording |
 | `--base-pitch <number>` | `62` (D4) | MIDI number of the first note in the recording |
@@ -141,6 +145,6 @@ dotnet run -- --midi midiFiles/entchen.mid --video assets/myInstrument.mp4 --tim
 ## How it works
 1. The MIDI file is parsed, and tick times are converted to seconds, following every tempo change.
 2. The notes of the chosen track are reduced to one melody line (during chords the highest note wins). Gaps become rests (black screen, silence). This line is what the picture shows.
-   In chord mode the sound is built separately: the audio of each recorded note is extracted once (cached), every note of the track is mixed at its own start time, and the mix replaces the sound of the rendered video.
+   In chord mode, or when an envelope is set, the sound is built separately: the audio of each recorded note is extracted once (cached), every note of the track is mixed at its own start time, each note gets its attack/decay/sustain/release volume shape (the release keeps playing the recording after the note ends, overlapping the next notes), and the mix replaces the sound of the rendered video.
 3. Each note is mapped to its clip in the recording using the timestamps file. Notes outside the recorded range are moved by octaves.
 4. Each distinct note/length clip is cut once with FFmpeg (in parallel) and stored in `.cache/`. Then all clips are joined, aligned to video frames.

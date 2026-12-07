@@ -20,6 +20,7 @@ VIDEO         ?=
 TIMESTAMPS    ?=
 CHORDS        ?=
 BALANCE_CHORDS ?=
+ADSR          ?=
 
 # Only options with a value are passed on.
 ARGS = $(if $(MIDI),--midi $(MIDI)) \
@@ -35,7 +36,7 @@ ARGS = $(if $(MIDI),--midi $(MIDI)) \
        $(if $(VIDEO),--video $(VIDEO)) \
        $(if $(TIMESTAMPS),--timestamps $(TIMESTAMPS)) \
        $(if $(CHORDS),--chords) \
-       $(if $(BALANCE_CHORDS),--balance-chords)
+       $(if $(BALANCE_CHORDS),--balance-chords)        $(if $(ADSR),--adsr $(ADSR))
 
 .PHONY: help startup build list-tracks render clean-cache clean
 
@@ -51,7 +52,7 @@ help:
 	@echo Variables and their current values:
 	@echo   TRACK=$(TRACK)  OUT=$(OUT)  BASE_PITCH=$(BASE_PITCH)  TRANSPOSE=$(TRANSPOSE)  TRACK_TRANSPOSE=$(TRACK_TRANSPOSE)
 	@echo   SAMPLE_OFFSET=$(SAMPLE_OFFSET)  BPM_OFFSET=$(BPM_OFFSET)  VOLUME=$(VOLUME)
-	@echo   EXCLUDE=$(EXCLUDE)  VIDEO=$(VIDEO)  TIMESTAMPS=$(TIMESTAMPS)  CHORDS=$(CHORDS)  BALANCE_CHORDS=$(BALANCE_CHORDS)
+	@echo   EXCLUDE=$(EXCLUDE)  VIDEO=$(VIDEO)  TIMESTAMPS=$(TIMESTAMPS)  CHORDS=$(CHORDS)  BALANCE_CHORDS=$(BALANCE_CHORDS)  ADSR=$(ADSR)
 
 startup:
 	dotnet run -- --gui

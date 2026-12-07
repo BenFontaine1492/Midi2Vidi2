@@ -189,13 +189,27 @@ public static class RenderPipeline
         var renderer = new VideoRenderer(videoPath, videoInfo, sampleLibrary, cacheRoot);
 
         var useChords = settings.ChordMode;
-        if (useChords && !videoInfo.HasAudio)
+        var envelopes = trackIndices.Distinct().ToDictionary(index => index, index => settings.EnvelopeFor(index).Validated());
+        if (!videoInfo.HasAudio && (useChords || envelopes.Values.Any(envelope => !envelope.IsNeutral)))
         {
-            Console.WriteLine("Note: the recording has no audio, so chord mode is ignored.");
+            Console.WriteLine("Note: the recording has no audio, so chord mode and the envelopes are ignored.");
             useChords = false;
+            foreach (var index in envelopes.Keys.ToList())
+            {
+                envelopes[index] = AdsrEnvelope.None;
+            }
         }
 
-        var chordMixer = useChords ? new ChordAudioMixer(videoPath, videoInfo, sampleLibrary, renderer.CacheDirectory) : null;
+        foreach (var (index, envelope) in envelopes.Where(entry => !entry.Value.IsNeutral))
+        {
+            Console.WriteLine($"Track {index} envelope: {envelope}.");
+        }
+
+        // Chord mode and envelopes need the sound mixed separately from the picture: notes overlap there
+        // (chords, release tails), which the clip-by-clip audio of the picture cannot do.
+        var audioMixer = useChords || envelopes.Values.Any(envelope => !envelope.IsNeutral)
+            ? new NoteAudioMixer(videoPath, videoInfo, sampleLibrary, renderer.CacheDirectory)
+            : null;
 
         // One track renders straight to the output; several tracks render to temporary files that are then tiled and mixed.
         var trackVideoPaths = new List<string>();
@@ -212,21 +226,31 @@ public static class RenderPipeline
                     Console.WriteLine($"--- Track {trackIndex} ---");
                 }
 
-                if (chordMixer is null)
+                var envelope = envelopes[trackIndex];
+                if (audioMixer is null || (!useChords && envelope.IsNeutral))
                 {
                     await renderer.RenderAsync(segments, trackOutputPath, cancellationToken);
                 }
                 else
                 {
+                    // Chord mode plays every note; otherwise the sound follows the notes shown in the picture.
+                    var heardNotes = useChords
+                        ? notes
+                        : segments
+                            .Where(segment => segment.Pitch is not null)
+                            .Select(segment => new NoteEvent(segment.Pitch!.Value, segment.StartSeconds, segment.EndSeconds, trackIndex, 0))
+                            .ToList();
+
                     // Render the picture as usual, then replace its sound with the mix of all notes.
                     var pictureOnlyPath = Path.Combine(cacheRoot, $"picture{trackIndex}_{Guid.NewGuid():N}.mp4");
                     var mixPath = Path.ChangeExtension(pictureOnlyPath, ".f32");
                     try
                     {
                         await renderer.RenderAsync(segments, pictureOnlyPath, cancellationToken);
-                        await chordMixer.MixAsync(
-                            notes, segments[^1].EndSeconds, settings.BalanceChordVolume, mixPath, cancellationToken);
-                        await ChordAudioMixer.MuxAsync(pictureOnlyPath, mixPath, trackOutputPath, cancellationToken);
+                        await audioMixer.MixAsync(
+                            heardNotes, segments[^1].EndSeconds, useChords && settings.BalanceChordVolume, envelope,
+                            mixPath, cancellationToken);
+                        await NoteAudioMixer.MuxAsync(pictureOnlyPath, mixPath, trackOutputPath, cancellationToken);
                     }
                     finally
                     {

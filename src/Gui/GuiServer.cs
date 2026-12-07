@@ -4,6 +4,7 @@ using System.Text.RegularExpressions;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Midi2Vidi.Midi;
@@ -19,6 +20,9 @@ public static class GuiServer
 {
     public const int DefaultPort = 5180;
     private const long MaxUploadBytes = 20 * 1024 * 1024;
+    private const long MaxVideoUploadBytes = 4L * 1024 * 1024 * 1024;
+    private const string RecordingsFolder = "recordings";
+    private static readonly string[] VideoExtensions = { ".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v" };
 
     public static async Task RunAsync(string projectDirectory, int port)
     {
@@ -120,6 +124,111 @@ public static class GuiServer
             });
         });
 
+        app.MapGet("/api/recordings", () => Results.Ok(new { videos = ListVideoFiles(projectDirectory) }));
+
+        // Uploads an instrument recording into recordings/. Large files are streamed straight to disk.
+        app.MapPost("/api/upload-video", async (HttpContext context, string name) =>
+        {
+            var extension = Path.GetExtension(name).ToLowerInvariant();
+            if (!VideoExtensions.Contains(extension))
+            {
+                return Results.BadRequest(new { error = $"Unsupported video type '{extension}' (use {string.Join(", ", VideoExtensions)})." });
+            }
+
+            if (context.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } sizeLimit)
+            {
+                sizeLimit.MaxRequestBodySize = MaxVideoUploadBytes;
+            }
+
+            var fileName = SanitizeFileName(Path.GetFileNameWithoutExtension(name)) + extension;
+            var directory = Path.Combine(projectDirectory, RecordingsFolder);
+            Directory.CreateDirectory(directory);
+            var targetPath = Path.Combine(directory, fileName);
+            var temporaryPath = Path.Combine(directory, $"upload_{Guid.NewGuid():N}.tmp");
+            try
+            {
+                await using (var file = File.Create(temporaryPath))
+                {
+                    await context.Request.Body.CopyToAsync(file, context.RequestAborted);
+                    if (file.Length == 0)
+                    {
+                        return Results.BadRequest(new { error = "The file is empty." });
+                    }
+                }
+
+                await FFmpeg.EnsureInstalledAsync();
+                MediaInfo info;
+                try
+                {
+                    info = await FFmpeg.ProbeAsync(temporaryPath, context.RequestAborted);
+                }
+                catch (Exception)
+                {
+                    return Results.BadRequest(new { error = $"'{name}' is not a readable video." });
+                }
+
+                File.Move(temporaryPath, targetPath, overwrite: true);
+                return Results.Ok(new
+                {
+                    path = $"{RecordingsFolder}/{fileName}",
+                    durationSeconds = info.DurationSeconds,
+                    hasAudio = info.HasAudio,
+                });
+            }
+            catch (BadHttpRequestException exception)
+            {
+                return Results.BadRequest(new { error = exception.Message });
+            }
+            finally
+            {
+                FFmpeg.TryDelete(temporaryPath);
+            }
+        });
+
+        // Streams a recording from the project folder to the player in the GUI.
+        app.MapGet("/api/recording", (string path) => Guarded(() =>
+        {
+            var fullPath = ResolveProjectFile(path, projectDirectory);
+            var contentType = Path.GetExtension(fullPath).ToLowerInvariant() switch
+            {
+                ".webm" => "video/webm",
+                ".mov" => "video/quicktime",
+                ".mkv" => "video/x-matroska",
+                _ => "video/mp4",
+            };
+            return Results.File(fullPath, contentType, enableRangeProcessing: true);
+        }));
+
+        app.MapGet("/api/timestamps", (string path) => Guarded(() =>
+        {
+            var fullPath = ResolveTimestampsPath(path, projectDirectory);
+            var text = File.Exists(fullPath) ? File.ReadAllText(fullPath) : "";
+            return Results.Ok(new { path, text, exists = File.Exists(fullPath) });
+        }));
+
+        app.MapPost("/api/timestamps", (TimestampsRequest request) => Guarded(() =>
+        {
+            var fullPath = ResolveTimestampsPath(request.Path, projectDirectory);
+            var timestamps = NoteSampleLibrary.ParseTimestamps(request.Text ?? "");
+            if (timestamps.Count == 0)
+            {
+                throw new ArgumentException("Enter at least one timestamp.");
+            }
+
+            for (var index = 1; index < timestamps.Count; index++)
+            {
+                if (timestamps[index] <= timestamps[index - 1])
+                {
+                    throw new ArgumentException(
+                        $"Timestamp #{index + 1} ({timestamps[index]}s) must be later than #{index} ({timestamps[index - 1]}s).");
+                }
+            }
+
+            Directory.CreateDirectory(Path.GetDirectoryName(fullPath)!);
+            File.WriteAllText(fullPath, request.Text);
+            return Results.Ok(new { path = request.Path, count = timestamps.Count });
+        }));
+
         app.MapPost("/api/render", (RenderRequest request) =>
             job.TryStart(request)
                 ? Results.Accepted()
@@ -182,16 +291,58 @@ public static class GuiServer
         return files;
     }
 
-    /// <summary>Only files inside the project folder can be opened from the browser.</summary>
-    public static string ResolveProjectFile(string path, string projectDirectory)
+    private static List<string> ListVideoFiles(string projectDirectory)
     {
-        var fullPath = Path.GetFullPath(path, projectDirectory);
+        var files = new List<string>();
+        foreach (var folder in new[] { RecordingsFolder, "assets" })
+        {
+            var directory = Path.Combine(projectDirectory, folder);
+            if (Directory.Exists(directory))
+            {
+                files.AddRange(Directory.EnumerateFiles(directory)
+                    .Where(file => VideoExtensions.Contains(Path.GetExtension(file).ToLowerInvariant()))
+                    .Order(StringComparer.OrdinalIgnoreCase)
+                    .Select(file => $"{folder}/{Path.GetFileName(file)}"));
+            }
+        }
+
+        return files;
+    }
+
+    /// <summary>A timestamps file inside the project folder; it may not exist yet. Only .txt files can be written.</summary>
+    private static string ResolveTimestampsPath(string path, string projectDirectory)
+    {
+        var fullPath = ResolveProjectPath(path, projectDirectory);
+        if (!fullPath.EndsWith(".txt", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new ArgumentException("The timestamps file must be a .txt file.");
+        }
+
+        return fullPath;
+    }
+
+    /// <summary>Only paths inside the project folder can be used from the browser.</summary>
+    private static string ResolveProjectPath(string path, string projectDirectory)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            throw new ArgumentException("No file name given.");
+        }
+
+        var fullPath = Path.GetFullPath(path.Trim(), projectDirectory);
         var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(projectDirectory)) + Path.DirectorySeparatorChar;
         if (!fullPath.StartsWith(root, StringComparison.OrdinalIgnoreCase))
         {
             throw new ArgumentException($"'{path}' is outside the project folder.");
         }
 
+        return fullPath;
+    }
+
+    /// <summary>Only files inside the project folder can be opened from the browser.</summary>
+    public static string ResolveProjectFile(string path, string projectDirectory)
+    {
+        var fullPath = ResolveProjectPath(path, projectDirectory);
         if (!File.Exists(fullPath))
         {
             throw new FileNotFoundException($"File not found: {path}");
@@ -220,8 +371,19 @@ public static class GuiServer
     }
 }
 
+/// <summary>New content of a timestamps file, edited in the GUI.</summary>
+public sealed record TimestampsRequest(string Path, string? Text);
+
 /// <summary>Per-track choices from the GUI.</summary>
-public sealed record TrackRequest(int Index, int Transpose = 0, double Volume = 1, string? Exclude = null);
+public sealed record TrackRequest(
+    int Index,
+    int Transpose = 0,
+    double Volume = 1,
+    string? Exclude = null,
+    double Attack = 0,
+    double Decay = 0,
+    double Sustain = 1,
+    double Release = 0);
 
 /// <summary>A render started from the GUI: either a 15 second preview or the full video.</summary>
 public sealed record RenderRequest(
@@ -238,7 +400,8 @@ public sealed record RenderRequest(
     string? TimestampsPath = null,
     int? BasePitch = null,
     bool Chords = false,
-    bool BalanceChords = false)
+    bool BalanceChords = false,
+    double PreviewLength = 10)
 {
     public RenderSettings ToSettings(string projectDirectory, string? previewOutputPath)
     {
@@ -281,6 +444,9 @@ public sealed record RenderRequest(
                 settings.TrackVolumes[track.Index] = track.Volume;
             }
 
+            settings.TrackEnvelopes[track.Index] =
+                new AdsrEnvelope(track.Attack, track.Decay, track.Sustain, track.Release).Validated();
+
             foreach (var note in (track.Exclude ?? "").Split(new[] { ',', ';', ' ' }, StringSplitOptions.RemoveEmptyEntries))
             {
                 settings.ExcludedNotes.Add(NoteExclusion.Parse(track.Index, note));
@@ -290,6 +456,7 @@ public sealed record RenderRequest(
         if (Preview)
         {
             settings.PreviewStartSeconds = PreviewStart;
+            settings.PreviewLengthSeconds = Math.Clamp(PreviewLength, 1, 600);
             settings.OutputPath = previewOutputPath;
         }
         else if (!string.IsNullOrWhiteSpace(OutputName))

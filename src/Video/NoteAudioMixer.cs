@@ -4,22 +4,24 @@ using Midi2Vidi.Midi;
 namespace Midi2Vidi.Video;
 
 /// <summary>
-/// Audio for chord mode: every note of a track is played from its recording and all of them are mixed together,
-/// while the picture (rendered separately) shows only the highest note.
+/// Builds the sound of a track separately from the picture: every note is played from its recording, shaped by an
+/// <see cref="AdsrEnvelope"/>, and all of them are mixed together. Used for chord mode (every note of a chord is heard
+/// while the picture shows the highest one) and whenever an envelope is set (the release of a note rings on under the
+/// next notes, which the clip-by-clip audio of the picture cannot do).
 /// The audio of each recorded note is extracted once into the clip cache as raw 32-bit float PCM.
 /// </summary>
-public sealed class ChordAudioMixer
+public sealed class NoteAudioMixer
 {
     private const int SampleRate = 48_000;
     private const int Channels = 2;
-    private const double FadeSeconds = 0.005;
+    private const double FadeSeconds = AdsrEnvelope.MinimumFadeSeconds;
 
     private readonly string sourceVideoPath;
     private readonly MediaInfo sourceInfo;
     private readonly NoteSampleLibrary sampleLibrary;
     private readonly string cacheDirectory;
 
-    public ChordAudioMixer(string sourceVideoPath, MediaInfo sourceInfo, NoteSampleLibrary sampleLibrary, string cacheDirectory)
+    public NoteAudioMixer(string sourceVideoPath, MediaInfo sourceInfo, NoteSampleLibrary sampleLibrary, string cacheDirectory)
     {
         this.sourceVideoPath = sourceVideoPath;
         this.sourceInfo = sourceInfo;
@@ -35,9 +37,10 @@ public sealed class ChordAudioMixer
     /// <param name="balanceVolume">
     /// Make notes quieter by 1/sqrt(number of notes sounding together), so chords are about as loud as single notes.
     /// </param>
+    /// <param name="envelope">Volume shape of each note; its release continues after the note ends.</param>
     public async Task MixAsync(
-        IReadOnlyList<NoteEvent> notes, double lengthSeconds, bool balanceVolume, string rawOutputPath,
-        CancellationToken cancellationToken = default)
+        IReadOnlyList<NoteEvent> notes, double lengthSeconds, bool balanceVolume, AdsrEnvelope envelope,
+        string rawOutputPath, CancellationToken cancellationToken = default)
     {
         var totalFrames = FrameAlignedSampleIndex(lengthSeconds);
 
@@ -61,29 +64,40 @@ public sealed class ChordAudioMixer
 
         var audioBySample = await LoadSampleAudioAsync(placedNotes.Select(note => note.Sample).Distinct().ToList(), cancellationToken);
 
-        // A note sounds until it ends or its recording runs out, whatever comes first.
-        var soundEnds = placedNotes
-            .Select(note => Math.Min(note.End, note.Start + audioBySample[note.Sample.SampleIndex].Length / Channels))
+        // A note is held until it ends, then its release follows; the recording running out stops it earlier.
+        var releaseFrames = (long)Math.Round(envelope.EffectiveReleaseSeconds * SampleRate);
+        var recordingEnds = placedNotes
+            .Select(note => note.Start + audioBySample[note.Sample.SampleIndex].Length / Channels)
             .ToList();
-        var gains = balanceVolume ? BalancedGains(placedNotes, soundEnds) : Enumerable.Repeat(1.0, placedNotes.Count).ToList();
+        var heldEnds = placedNotes.Select((note, index) => Math.Min(note.End, recordingEnds[index])).ToList();
+        var soundEnds = placedNotes.Select((note, index) => Math.Min(note.End + releaseFrames, recordingEnds[index])).ToList();
+
+        // Balancing counts the held part of the notes: a fading release tail should not make the next note quieter.
+        var gains = balanceVolume ? BalancedGains(placedNotes, heldEnds) : Enumerable.Repeat(1.0, placedNotes.Count).ToList();
 
         cancellationToken.ThrowIfCancellationRequested();
         var mix = new float[checked((int)(totalFrames * Channels))];
         var fadeFrames = Math.Max(1.0, FadeSeconds * SampleRate);
         for (var noteIndex = 0; noteIndex < placedNotes.Count; noteIndex++)
         {
-            var (sample, start, _) = placedNotes[noteIndex];
+            var (sample, start, end) = placedNotes[noteIndex];
             var audio = audioBySample[sample.SampleIndex];
             var soundEnd = soundEnds[noteIndex];
             var from = Math.Max(start, 0);
             var to = Math.Min(soundEnd, totalFrames);
+            var levelAtRelease = envelope.HeldLevel((end - start) / (double)SampleRate);
             for (var frame = from; frame < to; frame++)
             {
-                // Short fades at the start, at the end and where a preview window cuts into the note avoid clicks.
-                var envelope = Math.Min(1.0, Math.Min(
+                var level = frame < end
+                    ? envelope.HeldLevel((frame - start) / (double)SampleRate)
+                    : levelAtRelease * (1 - (frame - end) / (double)releaseFrames);
+
+                // Short fades where a preview window cuts into the note, where the recording runs out and at the
+                // end of the video avoid clicks.
+                var cutFade = Math.Min(1.0, Math.Min(
                     (frame - from + 1) / fadeFrames,
-                    (soundEnd - frame) / fadeFrames));
-                var gain = (float)(gains[noteIndex] * envelope);
+                    (to - frame) / fadeFrames));
+                var gain = (float)(gains[noteIndex] * Math.Max(0, level) * cutFade);
                 var source = (frame - start) * Channels;
                 var target = frame * Channels;
                 mix[target] += audio[source] * gain;
@@ -95,7 +109,8 @@ public sealed class ChordAudioMixer
         stream.Write(MemoryMarshal.AsBytes(mix.AsSpan()));
 
         var description = balanceVolume ? "balanced volume" : "full volume per note";
-        Console.WriteLine($"Chord mode: {placedNotes.Count} note(s) mixed ({description}).");
+        Console.WriteLine($"Audio: {placedNotes.Count} note(s) mixed ({description}"
+            + (envelope.IsNeutral ? ")." : $"; {envelope})."));
         if (unplayable > 0)
         {
             Console.WriteLine($"Warning: {unplayable} note(s) had no recording and are silent.");

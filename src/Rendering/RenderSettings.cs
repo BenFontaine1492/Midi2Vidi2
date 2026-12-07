@@ -1,4 +1,5 @@
 using System.Globalization;
+using Midi2Vidi.Video;
 
 namespace Midi2Vidi.Rendering;
 
@@ -44,10 +45,21 @@ public sealed class RenderSettings
     /// <summary>In chord mode: make notes that sound together quieter, so chords are about as loud as single notes.</summary>
     public bool BalanceChordVolume { get; set; }
 
+    /// <summary>
+    /// Attack/decay/sustain/release of every note, for tracks without their own entry in <see cref="TrackEnvelopes"/>.
+    /// The release lets notes ring on instead of stopping abruptly.
+    /// </summary>
+    public AdsrEnvelope Envelope { get; set; } = AdsrEnvelope.None;
+
+    /// <summary>Envelope per track index; overrides <see cref="Envelope"/> for that track.</summary>
+    public Dictionary<int, AdsrEnvelope> TrackEnvelopes { get; } = new();
+
+    public AdsrEnvelope EnvelopeFor(int trackIndex) => TrackEnvelopes.GetValueOrDefault(trackIndex, Envelope);
+
     /// <summary>When set, only this part of the song (in seconds of the finished video) is rendered.</summary>
     public double? PreviewStartSeconds { get; set; }
 
-    public double PreviewLengthSeconds { get; set; } = 15;
+    public double PreviewLengthSeconds { get; set; } = 10;
 }
 
 /// <summary>A note to remove from one track: an exact note like "G3", or a note name like "G" for all octaves.</summary>
