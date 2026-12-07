@@ -1,5 +1,7 @@
 # Midi2Vidi2
-C# application that turns MIDI files into videos. The videos are assembled from a recording of every note being played once (`assets/notes.mp4`).
+Midi2Vidi2 turns MIDI files into videos. The videos are assembled from a recording of an instrument playing every note once (by default `assets/notes.mp4`): for each note of the song, the matching clip of the recording is shown and heard.
+
+Everything is done in a GUI that runs in your browser. A command line is available too, if you prefer it.
 
 This application uses:
 - the MidiParser by David Gouveia https://github.com/davidluzgouveia/midi-parser (included as source in `src/MidiParser.cs`)
@@ -15,144 +17,147 @@ winget install Microsoft.DotNet.SDK.10
 winget install Gyan.FFmpeg
 ```
 
-## Quick start: the GUI
-```
-make startup
-```
-
-This starts the app and opens it in your browser (at `http://127.0.0.1:5180`). Press **Ctrl+C** in the terminal to stop it.
-
-1. **MIDI file**: pick a file from `midiFiles/`, or click **Add MIDI file…** to copy one there. Its name is cleaned up automatically.
-2. **Tracks**: tick the tracks to use. Several tracks become a split-screen video. Per track you can set an extra transpose, the volume in the mix, and notes to remove (e.g. `G3, F#`). Click a track to open its envelope (ADSR).
-3. **Settings**: transpose, sample offset, tempo change, drums, chords and the output file name. With **Play chords** every note of a chord can be heard, while the picture still shows the highest note. **Balance chord volume** makes notes played together quieter, so chords are about as loud as single notes. The recording (video, timestamps, first note) is set in the **Instrument recording** tab. There you can **upload your own video** (it is copied to `recordings/`), watch it, and **edit the timestamps** file: pause the video where a note starts and click **Insert current time**; **Play note at cursor** plays one note to check it. Saving a new file name creates it. **Detect timestamps** listens to the recording and finds the start of every note automatically (see below).
-   The **Envelope (ADSR)** tab shapes the volume of the notes of one track (pick it there or click it in the track list) with sliders: **Attack** (fade in), **Decay** (fall to the sustain level), **Sustain** (volume while the note is held) and **Release** (fade out after the note ends). A release lets each note ring on under the next one, so the video no longer sounds choppy. **Use for all tracks** copies the envelope to every track.
-4. **Preview**: click or drag on the timeline to choose the part to preview (10 seconds by default, change it under **Length**). With **Auto preview** on, every change of a setting renders a new preview automatically (a running preview is restarted; a full render is never interrupted). Otherwise click **Preview**.
-5. **Render full video** writes the whole song to `output/`.
-
-The settings are remembered per MIDI file in the browser; the instrument recording (video, timestamps, first note) is shared by all MIDI files. Rendered clips are cached, so later previews and the full render are faster.
-
-## Command line with make
-The `Makefile` also wraps the command line. Settings are passed as variables:
+## Starting the app
+Open a terminal in the folder that contains `Midi2Vidi.csproj` and run:
 
 ```
-make list-tracks MIDI=midiFiles/dragonforce.mid
-make render MIDI=midiFiles/dragonforce.mid TRACK=1
-make render MIDI=midiFiles/dragonforce.mid TRACK=1,3 OUT=output/both.mp4
-make render MIDI=midiFiles/dragonforce.mid TRACK=1 BPM_OFFSET=-20 SAMPLE_OFFSET=0.04
-make clean-cache
-make help
+dotnet run -- --gui
 ```
 
-Variables: `MIDI`, `TRACK`, `OUT`, `BASE_PITCH`, `TRANSPOSE` (default `12`), `TRACK_TRANSPOSE` (e.g. `0=12,1=12`), `SAMPLE_OFFSET` (default `0.06`), `BPM_OFFSET`, `VOLUME` (e.g. `2=0.6,3=0.6`), `EXCLUDE` (e.g. `0=G3`), `VIDEO`, `TIMESTAMPS`, `CHORDS=1`, `BALANCE_CHORDS=1`. An empty variable uses the program's default, e.g. `TRANSPOSE=` turns transposing off.
+(or `make startup`, if you have `make`). The app opens in your browser at `http://127.0.0.1:5180`. Keep the terminal open while you work; press **Ctrl+C** there to stop the app.
 
-## Guide: creating a video from a new MIDI file
+## Using the GUI
+The page has three areas: the MIDI file at the top, **1. Tracks** and **2. Settings** on the left, and **3. Preview and render** on the right.
 
-### 1. Add the MIDI file
-Copy the `.mid` file into `midiFiles/`. Give it a short name without spaces or special characters, e.g. `dragonforce.mid`. Long names with dashes like `—`, brackets or spaces are hard to type correctly in the terminal.
+### Choose a MIDI file
+Pick a file from the **MIDI file** list at the top. It lists the files in `midiFiles/` and `assets/`. To use a new one, click **Add MIDI file…**: the file is copied into `midiFiles/` and its name is cleaned up (no spaces or special characters).
 
-To rename a file that is already there, type the start of its name and press **Tab** to auto-complete it:
+Next to the list you see how many tracks the file has and its tempo.
 
-```
-Rename-Item "midiFiles\DragonForce — Through the Fire and Flames (2) [MIDIfind.com].mid" "dragonforce.mid"
-```
+### 1. Tracks
+A MIDI file usually has several tracks (melody, bass, drums, …). Tick **Use** for the tracks you want in the video:
 
-### 2. Look at the tracks
+- **One track** gives a full-screen video.
+- **Several tracks** give a split-screen video (side by side, or a grid) with all tracks mixed together.
+
+To find the right track, look at its name (e.g. "Lead Guitar" or "Melody") and its note **Range**; melodies usually sit higher than bass parts. Tracks with no notes (tempo and settings tracks) are only counted below the table. Drum tracks have no pitch and are ignored unless **Include drums** is on.
+
+Per track you can set:
+- **Transpose**: extra semitones for this track, on top of "Transpose all tracks".
+- **Volume**: loudness in the mix of several tracks (1 = unchanged, 0.6 = 40% quieter).
+- **Exclude notes**: notes to leave out, e.g. `G3, F#2` or `Bb`. A name without octave (`G`) removes that note in every octave.
+- **Envelope**: shows the track's ADSR envelope. **Click a track row** to edit it (see below).
+
+### 2. Settings
+The settings area has three tabs.
+
+**Settings**
+- **Transpose all tracks**: shifts every note before it is matched to the recording (12 = one octave up). Use it when the song is lower or higher than your instrument.
+- **Sample offset**: starts each recorded note a little later, e.g. to skip the noise of the pick.
+- **Tempo change**: plays the song faster or slower (in BPM; the whole song is stretched).
+- **Include drums**: also use notes on the drum channel.
+- **Play chords**: every note of a chord can be heard, while the picture still shows the highest note. **Balance chord volume** makes notes played together quieter, so chords are about as loud as single notes.
+- **Output file**: the name of the full video in `output/` (by default the name of the MIDI file).
+- **Reset settings for this file** goes back to the defaults (the instrument recording is kept).
+
+**Envelope (ADSR)**
+
+Shapes the volume of every note of one track. Choose the track in the list there, or click it in the track table. The sliders are:
+- **Attack**: how long the note takes to fade in.
+- **Decay**: how long it then takes to fall to the sustain level.
+- **Sustain**: the volume while the note is held.
+- **Release**: how long the note keeps ringing and fades out after it ends.
+
+Without a release, every note stops abruptly when the next one starts, which can sound choppy. A release of 200–500 ms lets each note ring on under the next one. The drawing shows the shape of one note. **Turn envelope off** resets the track; **Use for all tracks** copies the envelope to every track.
+
+**Instrument recording**
+
+Which recording the video is made from. It is shared by all MIDI files.
+- **Video**: the recording. Click **Upload video…** to use your own; it is copied into `recordings/`.
+- **Timestamps**: a text file with the start time of every note in the recording (see below). Typing a new name creates a new file when you save.
+- **First recorded note**: the MIDI number of the lowest note in the recording (60 = C4, 62 = D4).
+
+The recording can be watched right there, and the timestamps can be edited below it. See [Using your own instrument recording](#using-your-own-instrument-recording).
+
+### 3. Preview and render
+The timeline shows the notes of the chosen tracks. The blue box is the part that will be previewed: **click or drag** on the timeline to move it. **Preview start** and **Length** (10 seconds by default) set it exactly.
+
+- With **Auto preview** on, a new preview is rendered automatically shortly after you change any setting. A preview that is still running is restarted with the new settings; a full render is never interrupted.
+- **Preview** renders the chosen part by hand.
+- **Render full video** renders the whole song into `output/`. **Open output folder** shows it.
+- **Cancel** stops the running render.
+
+The preview plays right in the page. The **Log** below it shows what happened, for example:
+- `Note: ... moved by octaves`: some notes were lower or higher than the recording, so the same note one or more octaves away is used. This is normal.
+- `Warning: ... became rests`: these notes could not be played at all and appear as black frames.
+
+The settings are remembered per MIDI file in the browser; the instrument recording is shared by all MIDI files. Rendered clips are cached in `.cache/`, so later previews and renders are faster.
+
+## Using your own instrument recording
+1. **Record** yourself playing every note once, one at a time, going up one semitone each, ideally with a short pause between the notes.
+2. Open the **Instrument recording** tab and click **Upload video…**. The video is copied into `recordings/`, and a new timestamps file next to it is chosen.
+3. Click **Detect timestamps**. The app listens to the recording and finds where each note starts:
+   - Each line of the result is one note: its start time in seconds, and its name as a `#` comment (text after `#` is ignored).
+   - The first note found is set as **First recorded note**.
+   - Lines marked `(check: ...)` deserve a listen. A `# MISSING` line means a note was not found: replace it with that note's start time, or the following notes are matched to the wrong recordings.
+   - If notes are missed, try **Sensitivity** *high*; if noise is detected as notes, try *low*.
+4. **Check** the result: put the cursor on a line and click **Play note at cursor** to hear that note. To fix or add a time, pause the video where the note starts and click **Insert current time**.
+5. Click **Save timestamps**. The preview is rendered again with your recording.
+
+You can also write the timestamps by hand in the same editor: one start time per line, in seconds (see `assets/notesTimestamps.txt`).
+
+## Command line
+Everything the GUI does can also be done from the terminal, e.g. for scripting. Some examples:
+
 ```
 dotnet run -- --midi midiFiles/dragonforce.mid --list-tracks
-```
-
-Example output:
-
-```
-Format 1, 2 track(s), 384 ticks/quarter, start tempo 108 BPM, 0 tempo change(s)
-  Track  0: (unnamed)                (no notes)
-  Track  1: unbenannt                   46 notes, D4..D5, channel(s) 1
-```
-
-The video shows **one track** at a time. To choose one:
-- Use the track name, e.g. "Lead Guitar", "Vocals" or "Melody".
-- Look at the note range. Melodies usually sit higher than bass or rhythm parts.
-- Tracks marked `(no notes)` usually hold only the tempo and other song settings. Skip them.
-- Drum tracks (MIDI channel 10) are ignored, because drums have no pitch.
-
-### 3. Render the video
-```
 dotnet run -- --midi midiFiles/dragonforce.mid --track 1
+dotnet run -- --midi midiFiles/dragonforce.mid --track 1,3 --out output/both.mp4 --adsr 0,0,1,0.3
+dotnet run -- --detect-timestamps --video recordings/me.mp4 --out recordings/me_timestamps.txt
 ```
 
-The video is written to `output/dragonforce.mp4`, named after the MIDI file. If you leave out `--track`, the first track that has notes is used.
-
-The end of the output tells you how it went:
-
-```
-Timeline: 64 clips, 14 distinct. Cache: ...
-Note: 26 note(s) were outside the recorded range and moved by octaves.
-Done in 1.4s: E:\GD\GD-Github\Midi2Vidi2\output\dragonforce.mp4
-```
-
-- `Note: ... moved by octaves`: some notes were lower or higher than the recording, so a recorded note one or more octaves away is shown instead. This is normal.
-- `Warning: ... became rests`: these notes could not be shown at all, and appear as black frames.
-
-### 4. Try other tracks
-Run step 3 again with another `--track` number. Each render overwrites the previous video unless you pick a file name with `--out`:
-
-```
-dotnet run -- --midi midiFiles/dragonforce.mid --track 2 --out output/dragonforce-track2.mp4
-```
-
-## All options
+A `Makefile` wraps these commands as well (`make render MIDI=... TRACK=1`, `make detect VIDEO=...`, `make help` lists them).
 
 | Option | Default | Meaning |
 |---|---|---|
-| `--midi <file>` | `assets/fuchs.mid` | MIDI file to render |
-| `--track <number>[,<number>...]` | first track with notes | Which track(s) to show (see `--list-tracks`). Several tracks become one split-screen video with mixed audio |
-| `--volume <track>=<factor>[,...]` | `1` for every track | Volume of each track in a multi-track mix, e.g. `2=0.6,3=0.6` = tracks 2 and 3 at 60% (40% quieter) |
-| `--exclude-notes <track>=<note>[,...]` | | Remove notes from a track before rendering, e.g. `0=G3` (only G3) or `0=G` (every G). Matched before `--transpose` |
-| `--transpose <semitones>` | `0` | Shift all notes before matching them to the recording (`12` = one octave up) |
-| `--track-transpose <track>=<semitones>[,...]` | | Extra shift for single tracks, added on top of `--transpose`, e.g. `0=12,1=12` |
-| `--sample-offset <seconds>` | `0` | Start every recorded clip later (positive) or earlier (negative), e.g. `0.06` to skip the pick attack |
-| `--bpm-offset <bpm>` | `0` | Change the tempo, e.g. `-20` = 20 BPM slower; the whole song is stretched |
-| `--list-tracks` | | Only print the tracks, don't render |
-| `--preview-start <seconds>` | | Render only a preview (10 seconds, see `--preview-length`), starting there (written to `output/<name>_preview.mp4`) |
-| `--gui` | | Start the GUI in the browser (`make startup`) |
+| `--gui` | | Start the GUI in the browser |
 | `--port <number>` | `5180` | Port for the GUI. If it is taken, a free one is used |
-| `--out <file>` | `output/<midi name>.mp4` | Where to save the video |
+| `--midi <file>` | `assets/fuchs.mid` | MIDI file to render |
+| `--list-tracks` | | Only print the tracks, don't render |
+| `--track <number>[,<number>...]` | first track with notes | Which track(s) to show. Several tracks become one split-screen video with mixed audio |
+| `--out <file>` | `output/<midi name>.mp4` | Where to save the video (or the timestamps, with `--detect-timestamps`) |
+| `--volume <track>=<factor>[,...]` | `1` for every track | Volume of each track in a multi-track mix, e.g. `2=0.6,3=0.6` |
+| `--exclude-notes <track>=<note>[,...]` | | Remove notes from a track, e.g. `0=G3` (only G3) or `0=G` (every G). Matched before transposing |
+| `--transpose <semitones>` | `0` | Shift all notes before matching them to the recording (`12` = one octave up) |
+| `--track-transpose <track>=<semitones>[,...]` | | Extra shift for single tracks, added on top of `--transpose` |
+| `--sample-offset <seconds>` | `0` | Start every recorded clip later (positive) or earlier (negative) |
+| `--bpm-offset <bpm>` | `0` | Change the tempo, e.g. `-20` = 20 BPM slower |
 | `--include-drums` | off | Also use notes on the drum channel (10) |
 | `--chords` | off | Hear every note of a chord. The picture still shows the highest note |
-| `--balance-chords` | off | With `--chords`: notes sounding together get quieter (1/√n), so chords are about as loud as single notes. Without it a limiter only catches the peaks |
-| `--adsr <a>,<d>,<s>,<r>` | `0,0,1,0` (off) | Note envelope: attack, decay and release in seconds, sustain level 0..1, e.g. `0.01,0.1,0.8,0.3`. The release lets notes ring on after they end (`make render ... ADSR=0,0,1,0.3`) |
-| `--track-adsr <track>=<a>,<d>,<s>,<r>` | | Envelope for one track, overrides `--adsr`. Repeat the option for several tracks, e.g. `--track-adsr 1=0,0,1,0.4` |
-| `--preview-length <seconds>` | `10` | Length of the preview rendered with `--preview-start` |
+| `--balance-chords` | off | With `--chords`: notes sounding together get quieter, so chords are about as loud as single notes |
+| `--adsr <a>,<d>,<s>,<r>` | `0,0,1,0` (off) | Note envelope: attack, decay and release in seconds, sustain level 0..1, e.g. `0.01,0.1,0.8,0.3` |
+| `--track-adsr <track>=<a>,<d>,<s>,<r>` | | Envelope for one track, overrides `--adsr`. Repeat for several tracks |
+| `--preview-start <seconds>` | | Render only a preview, starting there (written to `output/<name>_preview.mp4`) |
+| `--preview-length <seconds>` | `10` | Length of that preview |
 | `--video <file>` | `assets/notes.mp4` | Recording of the individual notes |
 | `--timestamps <file>` | `assets/notesTimestamps.txt` | Start time of each note in that recording |
 | `--base-pitch <number>` | `62` (D4) | MIDI number of the first note in the recording |
-
-## Using your own instrument recording
-1. Record yourself playing each note once, going up one semitone at a time.
-2. Write the start time of each note in seconds into a text file, one value per line (see `assets/notesTimestamps.txt`).
-3. Render with your files. Set `--base-pitch` to the MIDI number of your first note (60 = C4, 62 = D4):
-
-```
-dotnet run -- --midi midiFiles/entchen.mid --video assets/myInstrument.mp4 --timestamps assets/myTimestamps.txt --base-pitch 60
-```
-
-### Detecting the timestamps automatically
-Record the notes one at a time, going up a semitone each, ideally with a short pause between them. Then click **Detect timestamps** in the GUI, or run `make detect VIDEO=recordings/me.mp4 OUT=recordings/me_timestamps.txt`.
-
-- Note starts are found from sudden changes in the sound (spectral flux), and each note's pitch is measured (YIN).
-- The first note found sets **First recorded note**. Notes that sound twice are dropped, octave mistakes are corrected, and where a note is missing the gap is searched again more sensitively.
-- Each line gets the note name as a `#` comment. Lines marked `(check: ...)` deserve a listen; a `# MISSING` line means that note was not found and its time has to be filled in by hand.
-- Use **Sensitivity** *low* for noisy recordings and *high* when quiet notes are missed.
+| `--detect-timestamps` | | Find the note start times in `--video` and print them (or write them to `--out`) |
+| `--sensitivity <0..1>` | `0.5` | With `--detect-timestamps`: higher finds quieter notes, lower ignores more noise |
 
 ## Troubleshooting
-- **"Es wurde kein ausführbares Projekt gefunden" / "Couldn't find a project to run"**: you are in the wrong folder. `cd` into the folder that contains `Midi2Vidi.csproj`.
+- **"Couldn't find a project to run" / "Es wurde kein ausführbares Projekt gefunden"**: the terminal is in the wrong folder. `cd` into the folder that contains `Midi2Vidi.csproj`.
 - **"'ffmpeg' was not found"**: install FFmpeg (see Prerequisites). The program also finds it without a new terminal, in the winget folder, in `tools/ffmpeg/`, or in the folder set in `FFMPEG_DIR`.
-- **"File not found"**: check the spelling of the MIDI file name, or rename the file (step 1).
+- **The page does not open**: open the address printed in the terminal by hand. If port 5180 is taken, another port is used and printed there.
+- **The uploaded video does not play in the page**: the browser cannot show every format (e.g. `.mkv`, `.avi`). Rendering still works; convert it to `.mp4` to watch it in the page.
 - **The video looks wrong after changing the recording or the timestamps**: delete the `.cache/` folder. Normally this isn't needed, because the cache detects such changes by itself.
 
 ## How it works
 1. The MIDI file is parsed, and tick times are converted to seconds, following every tempo change.
-2. The notes of the chosen track are reduced to one melody line (during chords the highest note wins). Gaps become rests (black screen, silence). This line is what the picture shows.
-   In chord mode, or when an envelope is set, the sound is built separately: the audio of each recorded note is extracted once (cached), every note of the track is mixed at its own start time, each note gets its attack/decay/sustain/release volume shape (the release keeps playing the recording after the note ends, overlapping the next notes), and the mix replaces the sound of the rendered video.
+2. The notes of each chosen track are reduced to one melody line (during chords the highest note wins). Gaps become rests (black screen, silence). This line is what the picture shows.
 3. Each note is mapped to its clip in the recording using the timestamps file. Notes outside the recorded range are moved by octaves.
 4. Each distinct note/length clip is cut once with FFmpeg (in parallel) and stored in `.cache/`. Then all clips are joined, aligned to video frames.
+5. In chord mode, or when an envelope is set, the sound is built separately: the audio of each recorded note is extracted once (cached), every note is mixed at its own start time with its attack/decay/sustain/release shape (the release keeps playing the recording after the note ends, overlapping the next notes), and the mix replaces the sound of the video.
+6. Several tracks are tiled into a split-screen video and their sound is mixed.
+
+Detecting timestamps finds note starts from sudden changes in the sound (spectral flux), measures each note's pitch (YIN), and uses the expected rising semitone steps to correct octave mistakes, drop repeated notes and look again where a note is missing.
