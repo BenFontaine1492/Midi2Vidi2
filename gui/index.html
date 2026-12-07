@@ -137,12 +137,25 @@
         <span id="uploadStatus" class="hint"></span>
         <video id="recordingPlayer" controls preload="metadata"></video>
         <div class="row">
+          <button id="detectButton" class="primary" title="Listen to the recording and find where each note starts">Detect timestamps</button>
+          <label>Sensitivity
+            <select id="detectSensitivity">
+              <option value="0.25">low (noisy recording)</option>
+              <option value="0.5" selected>normal</option>
+              <option value="0.75">high (quiet notes)</option>
+            </select>
+          </label>
+          <span id="detectStatus" class="hint"></span>
+        </div>
+        <details id="detectWarningsBox" hidden><summary id="detectWarningsSummary"></summary><pre id="detectWarnings" style="white-space: pre-wrap; font-size: 12px; margin: 6px 0 0"></pre></details>
+        <div class="row">
           <button id="insertTimeButton" title="Insert the player's current time as a new line below the cursor">Insert current time</button>
           <button id="playLineButton" title="Play the recording of the timestamp under the cursor, up to the next one">Play note at cursor</button>
         </div>
         <p class="hint">
           One start time in seconds per line, one recorded note each, going up a semitone at a time from the first recorded note.
-          Pause the video where a note starts and click <b>Insert current time</b>.
+          Pause the video where a note starts and click <b>Insert current time</b>, or let <b>Detect timestamps</b> find them
+          (the recording should play one note at a time, going up). Text after <code>#</code> is a comment.
         </p>
         <textarea id="timestampsText" rows="10" spellcheck="false"></textarea>
         <div class="row">
@@ -288,13 +301,27 @@ const isExcluded = (pitch, exclusions) =>
 
 const storageKey = path => 'midi2vidi:' + path;
 
+/** The instrument recording is the same for every MIDI file, so it is stored once instead of per file. */
+const RECORDING_FIELDS = ['videoPath', 'timestampsPath', 'basePitch'];
+const RECORDING_KEY = 'midi2vidi:recording';
+
+function loadRecordingSettings() {
+  try { return JSON.parse(localStorage.getItem(RECORDING_KEY)) || {}; } catch { return {}; }
+}
+
+function currentRecordingSettings() {
+  return settings ? Object.fromEntries(RECORDING_FIELDS.map(key => [key, settings[key]])) : loadRecordingSettings();
+}
+
 function loadSettings(path) {
   let saved = {};
   try { saved = JSON.parse(localStorage.getItem(storageKey(path))) || {}; } catch { }
-  return { ...DEFAULTS, ...saved, tracks: saved.tracks || {} };
+  return { ...DEFAULTS, ...saved, ...loadRecordingSettings(), tracks: saved.tracks || {} };
 }
 
 function saveSettings() {
+  if (!settings) return;
+  localStorage.setItem(RECORDING_KEY, JSON.stringify(currentRecordingSettings()));
   if (song) localStorage.setItem(storageKey(song.path), JSON.stringify(settings));
 }
 
@@ -733,10 +760,13 @@ function loadRecordingPlayer() {
   player.load();
 }
 
+/** Removes # comments, like the server does. */
+const stripComments = text => text.split('\n').map(line => line.split('#')[0]).join('\n');
+
 /** Parses the editor text like the server does. Returns { values } or { error }. */
 function parseTimestampText(text) {
   const values = [];
-  for (const token of text.split(/[,;\s]+/).filter(Boolean)) {
+  for (const token of stripComments(text).split(/[,;\s]+/).filter(Boolean)) {
     const value = Number(token);
     if (!Number.isFinite(value)) return { error: `Timestamp #${values.length + 1} is not a number: '${token}'` };
     if (values.length && value <= values.at(-1)) {
@@ -756,7 +786,9 @@ function updateTimestampsStatus(message) {
   else if (!values.length) status.textContent = 'No timestamps yet.';
   else {
     const base = Math.round(settings?.basePitch ?? 62);
+    const missing = ($('timestampsText').value.match(/^\s*#\s*MISSING/gm) || []).length;
     status.textContent = `${values.length} note(s): ${noteName(base)} – ${noteName(base + values.length - 1)}`
+      + (missing ? ` · ${missing} MISSING line(s) to fill in` : '')
       + (timestampsDirty ? ' (not saved)' : '');
   }
 }
@@ -803,7 +835,7 @@ $('playLineButton').addEventListener('click', () => {
   const area = $('timestampsText');
   const caret = area.selectionStart;
   const before = area.value.slice(0, cursorLine().end);
-  const index = before.split(/[,;\s]+/).filter(Boolean).length - 1;
+  const index = stripComments(before).split(/[,;\s]+/).filter(Boolean).length - 1;
   const { values, error } = parseTimestampText(area.value);
   if (error || index < 0 || index >= values.length) return;
   const player = $('recordingPlayer');
@@ -841,6 +873,41 @@ $('saveTimestampsButton').addEventListener('click', async () => {
     schedulePreview();
   } catch (error) {
     updateTimestampsStatus(error.message);
+  }
+});
+
+$('detectButton').addEventListener('click', async () => {
+  const videoPath = (settings.videoPath || '').trim();
+  if (!videoPath) { $('detectStatus').textContent = 'Choose or upload a video first.'; return; }
+  if ($('timestampsText').value.trim() && !confirm('Replace the timestamps in the editor with the detected ones?')) return;
+  const button = $('detectButton');
+  button.disabled = true;
+  $('detectStatus').textContent = 'Listening to the recording…';
+  try {
+    const result = await api('/api/detect-timestamps', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ videoPath, sensitivity: Number($('detectSensitivity').value) }),
+    });
+    $('timestampsText').value = result.text;
+    timestampsDirty = true;
+    if (result.basePitch !== null) {
+      settings.basePitch = result.basePitch;
+      saveSettings();
+      fillGlobalFields();
+    }
+    $('detectStatus').textContent = `Found ${result.found} note(s)`
+      + (result.basePitch !== null ? `, first note ${noteName(result.basePitch)} (set as first recorded note)` : '')
+      + (result.missing ? `, ${result.missing} missing` : '')
+      + '. Check the lines marked "check" with Play note at cursor, then save.';
+    const box = $('detectWarningsBox');
+    box.hidden = result.warnings.length === 0;
+    $('detectWarningsSummary').textContent = `${result.warnings.length} remark(s)`;
+    $('detectWarnings').textContent = result.warnings.join('\n');
+    updateTimestampsStatus();
+  } catch (error) {
+    $('detectStatus').textContent = error.message;
+  } finally {
+    button.disabled = false;
   }
 });
 
@@ -1101,7 +1168,8 @@ $('previewStart').addEventListener('change', event => {
 
 $('resetButton').addEventListener('click', () => {
   if (!song) return;
-  settings = { ...DEFAULTS, tracks: {} };
+  // The instrument recording is shared by all files, so it is kept.
+  settings = { ...DEFAULTS, ...currentRecordingSettings(), tracks: {} };
   reloadSong(song.path).then(schedulePreview);
 });
 

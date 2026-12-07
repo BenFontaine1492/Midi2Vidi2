@@ -17,6 +17,8 @@ using Midi2Vidi.Video;
 //                                               (seconds, sustain level 0..1, seconds; the release lets notes ring on)
 //                 [--track-adsr <track>=<attack>,<decay>,<sustain>,<release>]  envelope for one track (repeatable)
 //                 [--preview-length <seconds>]  length of the preview (default 10)
+//   dotnet run -- --detect-timestamps [--video <recording.mp4>] [--sensitivity <0..1>] [--out <timestamps.txt>]
+//                                               find the start of every note in a recording (prints them without --out)
 
 CultureInfo.DefaultThreadCurrentCulture = CultureInfo.InvariantCulture;
 CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
@@ -29,6 +31,31 @@ try
     if (options.Gui)
     {
         await GuiServer.RunAsync(projectDirectory, options.Port);
+        return 0;
+    }
+
+    if (options.DetectTimestamps)
+    {
+        var videoPath = ProjectPaths.ResolveInputPath(options.Settings.VideoPath, projectDirectory);
+        await FFmpeg.EnsureInstalledAsync();
+        var result = await NoteDetector.DetectAsync(videoPath, options.Sensitivity);
+        foreach (var warning in result.Warnings)
+        {
+            Console.WriteLine("  " + warning);
+        }
+
+        var text = result.ToTimestampsText(options.Settings.VideoPath);
+        if (options.Settings.OutputPath is string outputPath)
+        {
+            File.WriteAllText(Path.GetFullPath(outputPath), text);
+            Console.WriteLine($"{result.FoundCount} note(s) written to {outputPath}"
+                + (result.BasePitch is int basePitch ? $", first note {Midi2Vidi.Midi.NoteNames.ToName(basePitch)} (--base-pitch {basePitch})." : "."));
+        }
+        else
+        {
+            Console.Write(text);
+        }
+
         return 0;
     }
 
@@ -57,6 +84,8 @@ internal sealed class CommandLineOptions
     public RenderSettings Settings { get; } = new();
     public bool ListTracksOnly { get; private set; }
     public bool Gui { get; private set; }
+    public bool DetectTimestamps { get; private set; }
+    public double Sensitivity { get; private set; } = 0.5;
     public int Port { get; private set; } = GuiServer.DefaultPort;
 
     public static CommandLineOptions Parse(string[] arguments)
@@ -73,6 +102,8 @@ internal sealed class CommandLineOptions
             switch (name)
             {
                 case "--gui": options.Gui = true; break;
+                case "--detect-timestamps": options.DetectTimestamps = true; break;
+                case "--sensitivity": options.Sensitivity = double.Parse(NextValue(), CultureInfo.InvariantCulture); break;
                 case "--port": options.Port = int.Parse(NextValue(), CultureInfo.InvariantCulture); break;
                 case "--midi": settings.MidiPath = NextValue(); break;
                 case "--video": settings.VideoPath = NextValue(); break;

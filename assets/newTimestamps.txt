@@ -1,0 +1,72 @@
+# Detected from assets/notes.mp4: 57 note(s), A#1..G7
+# 13 note(s) could not be found: replace each MISSING line with the start time of that note.
+4.621  # A#1
+8.395  # B1  (check: octave corrected)
+8.705  # C2  (check: pitch unclear)
+8.899  # C#2  (check: pitch unclear)
+12.057  # D2  (check: pitch unclear)
+12.221  # D#2  (check: pitch unclear)
+16.118  # E2  (check: pitch unclear)
+16.225  # F2  (check: pitch unclear)
+16.327  # F#2  (check: pitch unclear)
+# MISSING G2: put its start time here
+# MISSING G#2: put its start time here
+23.557  # A2  (check: octave corrected)
+# MISSING A#2: put its start time here
+# MISSING B2: put its start time here
+# MISSING C3: put its start time here
+# MISSING C#3: put its start time here
+23.684  # D3  (check: octave corrected)
+23.882  # D#3  (check: pitch unclear)
+23.986  # E3  (check: pitch unclear)
+24.150  # F3  (check: pitch unclear)
+26.456  # F#3  (check: pitch unclear)
+27.288  # G3  (check: pitch unclear)
+30.862  # G#3  (check: pitch unclear)
+# MISSING A3: put its start time here
+# MISSING A#3: put its start time here
+# MISSING B3: put its start time here
+34.130  # C4
+34.415  # C#4  (check: pitch unclear)
+34.586  # D4  (check: pitch unclear)
+# MISSING D#4: put its start time here
+# MISSING E4: put its start time here
+# MISSING F4: put its start time here
+# MISSING F#4: put its start time here
+41.758  # G4  (check: octave corrected)
+50.405  # G#4  (check: pitch unclear)
+54.259  # A4  (check: pitch unclear)
+54.446  # A#4  (check: pitch unclear)
+69.956  # B4  (check: pitch unclear)
+81.444  # C5  (check: pitch unclear)
+106.028  # C#5  (check: octave corrected)
+108.963  # D5  (check: octave corrected)
+112.342  # D#5  (check: octave corrected)
+115.840  # E5  (check: octave corrected)
+118.801  # F5  (check: octave corrected)
+121.675  # F#5  (check: octave corrected)
+124.391  # G5  (check: octave corrected)
+127.164  # G#5  (check: octave corrected)
+129.977  # A5  (check: pitch unclear)
+132.583  # A#5  (check: octave corrected)
+135.263  # B5  (check: octave corrected)
+138.165  # C6  (check: octave corrected)
+140.860  # C#6  (check: octave corrected)
+143.080  # D6  (check: octave corrected)
+145.905  # D#6  (check: octave corrected)
+148.760  # E6  (check: octave corrected)
+151.277  # F6  (check: octave corrected)
+153.575  # F#6  (check: octave corrected)
+156.061  # G6  (check: octave corrected)
+158.491  # G#6  (check: octave corrected)
+160.874  # A6  (check: octave corrected)
+163.106  # A#6  (check: octave corrected)
+165.465  # B6  (check: octave corrected)
+167.824  # C7  (check: pitch unclear)
+170.265  # C#7  (check: octave corrected)
+172.205  # D7  (check: pitch unclear)
+174.814  # D#7  (check: octave corrected)
+176.292  # E7  (check: pitch unclear)
+183.693  # F7  (check: pitch unclear)
+184.700  # F#7  (check: pitch unclear)
+184.822  # G7  (check: pitch unclear)

@@ -38,7 +38,7 @@ ARGS = $(if $(MIDI),--midi $(MIDI)) \
        $(if $(CHORDS),--chords) \
        $(if $(BALANCE_CHORDS),--balance-chords)        $(if $(ADSR),--adsr $(ADSR))
 
-.PHONY: help startup build list-tracks render clean-cache clean
+.PHONY: help startup build list-tracks render detect clean-cache clean
 
 help:
 	@echo Targets:
@@ -47,6 +47,7 @@ help:
 	@echo   make list-tracks MIDI=midiFiles/song.mid       show the tracks of a MIDI file
 	@echo   make render MIDI=midiFiles/song.mid TRACK=1    render one track
 	@echo   make render MIDI=midiFiles/song.mid TRACK=1,3  render several tracks as split screen
+	@echo   make detect VIDEO=recordings/me.mp4            find the note start times in a recording
 	@echo   make clean-cache                               delete the rendered clip cache
 	@echo   make clean                                     delete build output and cache
 	@echo Variables and their current values:
@@ -65,6 +66,9 @@ list-tracks:
 
 render:
 	dotnet run -- $(strip $(ARGS))
+
+detect:
+	dotnet run -- --detect-timestamps $(if $(VIDEO),--video $(VIDEO)) $(if $(OUT),--out $(OUT))
 
 clean-cache:
 	powershell -NoProfile -Command "Remove-Item -Recurse -Force .cache -ErrorAction SilentlyContinue; exit 0"

@@ -24,12 +24,12 @@ This starts the app and opens it in your browser (at `http://127.0.0.1:5180`). P
 
 1. **MIDI file**: pick a file from `midiFiles/`, or click **Add MIDI file…** to copy one there. Its name is cleaned up automatically.
 2. **Tracks**: tick the tracks to use. Several tracks become a split-screen video. Per track you can set an extra transpose, the volume in the mix, and notes to remove (e.g. `G3, F#`). Click a track to open its envelope (ADSR).
-3. **Settings**: transpose, sample offset, tempo change, drums, chords and the output file name. With **Play chords** every note of a chord can be heard, while the picture still shows the highest note. **Balance chord volume** makes notes played together quieter, so chords are about as loud as single notes. The recording (video, timestamps, first note) is set in the **Instrument recording** tab. There you can **upload your own video** (it is copied to `recordings/`), watch it, and **edit the timestamps** file: pause the video where a note starts and click **Insert current time**; **Play note at cursor** plays one note to check it. Saving a new file name creates it.
+3. **Settings**: transpose, sample offset, tempo change, drums, chords and the output file name. With **Play chords** every note of a chord can be heard, while the picture still shows the highest note. **Balance chord volume** makes notes played together quieter, so chords are about as loud as single notes. The recording (video, timestamps, first note) is set in the **Instrument recording** tab. There you can **upload your own video** (it is copied to `recordings/`), watch it, and **edit the timestamps** file: pause the video where a note starts and click **Insert current time**; **Play note at cursor** plays one note to check it. Saving a new file name creates it. **Detect timestamps** listens to the recording and finds the start of every note automatically (see below).
    The **Envelope (ADSR)** tab shapes the volume of the notes of one track (pick it there or click it in the track list) with sliders: **Attack** (fade in), **Decay** (fall to the sustain level), **Sustain** (volume while the note is held) and **Release** (fade out after the note ends). A release lets each note ring on under the next one, so the video no longer sounds choppy. **Use for all tracks** copies the envelope to every track.
 4. **Preview**: click or drag on the timeline to choose the part to preview (10 seconds by default, change it under **Length**). With **Auto preview** on, every change of a setting renders a new preview automatically (a running preview is restarted; a full render is never interrupted). Otherwise click **Preview**.
 5. **Render full video** writes the whole song to `output/`.
 
-The settings are remembered per MIDI file in the browser. Rendered clips are cached, so later previews and the full render are faster.
+The settings are remembered per MIDI file in the browser; the instrument recording (video, timestamps, first note) is shared by all MIDI files. Rendered clips are cached, so later previews and the full render are faster.
 
 ## Command line with make
 The `Makefile` also wraps the command line. Settings are passed as variables:
@@ -135,6 +135,14 @@ dotnet run -- --midi midiFiles/dragonforce.mid --track 2 --out output/dragonforc
 ```
 dotnet run -- --midi midiFiles/entchen.mid --video assets/myInstrument.mp4 --timestamps assets/myTimestamps.txt --base-pitch 60
 ```
+
+### Detecting the timestamps automatically
+Record the notes one at a time, going up a semitone each, ideally with a short pause between them. Then click **Detect timestamps** in the GUI, or run `make detect VIDEO=recordings/me.mp4 OUT=recordings/me_timestamps.txt`.
+
+- Note starts are found from sudden changes in the sound (spectral flux), and each note's pitch is measured (YIN).
+- The first note found sets **First recorded note**. Notes that sound twice are dropped, octave mistakes are corrected, and where a note is missing the gap is searched again more sensitively.
+- Each line gets the note name as a `#` comment. Lines marked `(check: ...)` deserve a listen; a `# MISSING` line means that note was not found and its time has to be filled in by hand.
+- Use **Sensitivity** *low* for noisy recordings and *high* when quiet notes are missed.
 
 ## Troubleshooting
 - **"Es wurde kein ausführbares Projekt gefunden" / "Couldn't find a project to run"**: you are in the wrong folder. `cd` into the folder that contains `Midi2Vidi.csproj`.

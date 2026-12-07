@@ -59,12 +59,13 @@ public sealed class NoteSampleLibrary
 
     /// <summary>
     /// Accepts values separated by commas, semicolons, whitespace or newlines (a trailing comma is fine).
-    /// Throws a readable error for anything that is not a number.
+    /// Everything after a # on a line is a comment. Throws a readable error for anything that is not a number.
     /// </summary>
     public static List<double> ParseTimestamps(string text)
     {
         var result = new List<double>();
-        foreach (var token in text.Split(new[] { ',', ';', '\n', '\r', ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries))
+        var withoutComments = string.Join('\n', text.Split('\n').Select(line => line.Split('#')[0]));
+        foreach (var token in withoutComments.Split(new[] { ',', ';', '\n', '\r', ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries))
         {
             if (!double.TryParse(token, NumberStyles.Float, CultureInfo.InvariantCulture, out var value))
             {

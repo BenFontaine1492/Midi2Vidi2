@@ -229,6 +229,35 @@ public static class GuiServer
             return Results.Ok(new { path = request.Path, count = timestamps.Count });
         }));
 
+        // Finds the start of every note in a recording of the instrument played note by note, a semitone apart.
+        app.MapPost("/api/detect-timestamps", async (DetectRequest request, CancellationToken cancellationToken) =>
+        {
+            try
+            {
+                var fullPath = ResolveProjectFile(request.VideoPath, projectDirectory);
+                await FFmpeg.EnsureInstalledAsync();
+                var info = await FFmpeg.ProbeAsync(fullPath, cancellationToken);
+                if (!info.HasAudio)
+                {
+                    return Results.BadRequest(new { error = "The video has no audio track, so no notes can be detected." });
+                }
+
+                var result = await NoteDetector.DetectAsync(fullPath, request.Sensitivity, cancellationToken);
+                return Results.Ok(new
+                {
+                    text = result.ToTimestampsText(request.VideoPath),
+                    basePitch = result.BasePitch,
+                    found = result.FoundCount,
+                    missing = result.MissingCount,
+                    warnings = result.Warnings,
+                });
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                return Results.BadRequest(new { error = exception.Message });
+            }
+        });
+
         app.MapPost("/api/render", (RenderRequest request) =>
             job.TryStart(request)
                 ? Results.Accepted()
@@ -370,6 +399,9 @@ public static class GuiServer
         }
     }
 }
+
+/// <summary>Automatic note detection in a recording; sensitivity 0..1 (0.5 = normal).</summary>
+public sealed record DetectRequest(string VideoPath, double Sensitivity = 0.5);
 
 /// <summary>New content of a timestamps file, edited in the GUI.</summary>
 public sealed record TimestampsRequest(string Path, string? Text);
