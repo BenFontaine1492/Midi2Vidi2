@@ -41,7 +41,7 @@ A MIDI file usually has several tracks (melody, bass, drums, …). Tick **Use** 
 - **One track** gives a full-screen video.
 - **Several tracks** give a split-screen video (side by side, or a grid) with all tracks mixed together.
 
-To find the right track, look at its name (e.g. "Lead Guitar" or "Melody") and its note **Range**; melodies usually sit higher than bass parts. Tracks with no notes (tempo and settings tracks) are only counted below the table. Drum tracks are ignored unless **Include drums** is on; then they are played with the built-in drum kit (see below).
+To find the right track, look at its name (e.g. "Lead Guitar" or "Melody") and its note **Range**; melodies usually sit higher than bass parts. Tracks with no notes (tempo and settings tracks) are only counted below the table. Drum tracks are ignored unless **Include drums** is on; then they are played with the built-in drum kit (see below). Tracks with notes on the drum channel (10) are marked with an orange **drums** tag (or **drums + notes** if they also contain other notes), whatever their name.
 
 Per track you can set:
 - **Transpose**: extra semitones for this track, on top of "Transpose all tracks".

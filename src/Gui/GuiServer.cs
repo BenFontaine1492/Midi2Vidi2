@@ -84,6 +84,8 @@ public static class GuiServer
                         ? $"{NoteNames.ToName(track.LowestPitch)}..{NoteNames.ToName(track.HighestPitch)}"
                         : "",
                     channels = track.Channels,
+                    // Counted even when drums are switched off, so the GUI can mark drum tracks either way.
+                    drumNotes = song.Extractor.ExtractNotes(track.TrackIndex, includeDrums: true).Count(DrumMixer.IsDrum),
                     // [start, end, pitch] per note, in seconds of the original tempo.
                     notes = song.Extractor.ExtractNotes(track.TrackIndex, drums)
                         .Select(note => new[] { Math.Round(note.StartSeconds, 4), Math.Round(note.EndSeconds, 4), note.Pitch }),

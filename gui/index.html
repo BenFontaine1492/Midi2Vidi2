@@ -26,6 +26,8 @@
   td { padding: 6px; border-top: 1px solid var(--line); }
   tr.empty td { color: var(--muted); }
   .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; }
+  .drum-tag { display: inline-block; margin-left: 6px; padding: 0 6px; border: 1px solid currentColor; border-radius: 8px;
+              font-size: 11px; line-height: 16px; color: var(--warn); vertical-align: middle; }
   .grid { display: grid; grid-template-columns: auto 1fr; gap: 8px 12px; align-items: center; }
   .hint { color: var(--muted); font-size: 12px; }
   .bad { color: var(--bad); }
@@ -535,13 +537,27 @@ function updateRowSummary(index) {
   if (cell) cell.innerHTML = trackSummary(trackSettings(index));
 }
 
+/** Marks tracks with notes on the drum channel (10), whatever their name. */
+function drumTag(track) {
+  const drums = track.drumNotes || 0;
+  if (drums === 0) return '';
+  const total = settings.includeDrums ? track.noteCount : track.noteCount + drums;
+  const mixed = drums < total;
+  const title = (mixed ? `${drums} of ${total} notes are on the drum channel (10). ` : 'All notes are on the drum channel (10). ')
+    + (settings.includeDrums
+      ? 'They are played with the drum kit and have no picture.'
+      : 'They are ignored: turn on "Include drums" (Advanced) to hear them.');
+  return ` <span class="drum-tag" title="${escapeHtml(title)}">${mixed ? 'drums + notes' : 'drums'}</span>`;
+}
+
 function renderTracks() {
   const body = $('trackRows');
   $('trackDetailHolder').appendChild($('trackDetail')); // keep it while the rows are rebuilt
   body.innerHTML = '';
 
   // Unnamed tracks without notes (usually tempo/settings tracks) are only counted, not listed.
-  const isHidden = track => track.noteCount === 0 && track.name === '(unnamed)';
+  // Drum tracks stay listed even when drums are off, so they can be found.
+  const isHidden = track => track.noteCount === 0 && !track.drumNotes && track.name === '(unnamed)';
   const hiddenCount = song.tracks.filter(isHidden).length;
   $('hiddenTracksHint').hidden = hiddenCount === 0;
   $('hiddenTracksHint').textContent = hiddenCount === 1
@@ -556,7 +572,7 @@ function renderTracks() {
     if (!hasNotes) row.className = 'empty';
     row.innerHTML = `
       <td><input type="checkbox" aria-label="Use this track"></td>
-      <td><span class="swatch" style="background:${color(track.index)}"></span>${escapeHtml(track.name)}</td>
+      <td><span class="swatch" style="background:${color(track.index)}"></span>${escapeHtml(track.name)}${drumTag(track)}</td>
       <td>${hasNotes ? track.noteCount : 'no notes'}</td>
       <td>${track.range}</td>
       <td class="summary">${hasNotes ? trackSummary(trackSetting) : ''}</td>
