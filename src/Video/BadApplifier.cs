@@ -17,9 +17,10 @@ public static class BadApplifier
     /// <param name="maskStartSeconds">
     /// Where in the silhouette video to begin, so a preview shows the same part as the full video at that time.
     /// </param>
+    /// <param name="onProgress">Optional: called with how far the work is (0..1).</param>
     public static async Task ApplyAsync(
         string inputPath, string maskVideoPath, string outputPath, double maskStartSeconds,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, Action<double>? onProgress = null)
     {
         var info = await FFmpeg.ProbeAsync(inputPath, cancellationToken);
         var maskInfo = await FFmpeg.ProbeAsync(maskVideoPath, cancellationToken);
@@ -49,6 +50,6 @@ public static class BadApplifier
             "-c:a", "copy",
             "-movflags", "+faststart",
             outputPath,
-        }, cancellationToken);
+        }, cancellationToken, FFmpeg.FractionOf(info.DurationSeconds, onProgress));
     }
 }

@@ -439,7 +439,8 @@ public sealed record RenderRequest(
     double PreviewLength = 10,
     bool HoldLastFrame = false,
     bool BadApplify = false,
-    string? BadAppleVideoPath = null)
+    string? BadAppleVideoPath = null,
+    int MaxSplitScreenHeight = 1080)
 {
     public RenderSettings ToSettings(string projectDirectory, string? previewOutputPath)
     {
@@ -454,6 +455,7 @@ public sealed record RenderRequest(
             BalanceChordVolume = BalanceChords,
             HoldLastFrame = HoldLastFrame,
             BadApplify = BadApplify,
+            MaxSplitScreenHeight = Math.Max(0, MaxSplitScreenHeight),
         };
 
         if (!string.IsNullOrWhiteSpace(BadAppleVideoPath))
@@ -526,6 +528,7 @@ internal sealed class RenderJob
     private readonly string projectDirectory;
     private readonly List<string> log = new();
     private CancellationTokenSource? cancellation;
+    private RenderProgress? progress;
     private string state = "idle";
     private string? mode;
     private int version;
@@ -564,6 +567,7 @@ internal sealed class RenderJob
     public bool TryStart(RenderRequest request)
     {
         CancellationToken token;
+        RenderProgress runProgress;
         lock (gate)
         {
             if (state == "running")
@@ -576,9 +580,10 @@ internal sealed class RenderJob
             log.Clear();
             cancellation = new CancellationTokenSource();
             token = cancellation.Token;
+            progress = runProgress = new RenderProgress();
         }
 
-        _ = Task.Run(() => RunAsync(request, token));
+        _ = Task.Run(() => RunAsync(request, runProgress, token));
         return true;
     }
 
@@ -600,6 +605,7 @@ internal sealed class RenderJob
                 mode,
                 version,
                 log = log.ToArray(),
+                progress = progress?.Snapshot(),
                 hasPreview = previewPath is not null,
                 fullOutputPath = fullPath,
             };
@@ -620,7 +626,7 @@ internal sealed class RenderJob
         }
     }
 
-    private async Task RunAsync(RenderRequest request, CancellationToken token)
+    private async Task RunAsync(RenderRequest request, RenderProgress runProgress, CancellationToken token)
     {
         string finalState;
         string? outputPath = null;
@@ -640,7 +646,7 @@ internal sealed class RenderJob
             }
 
             var settings = request.ToSettings(projectDirectory, previewTarget);
-            outputPath = await RenderPipeline.RenderAsync(settings, projectDirectory, token);
+            outputPath = await RenderPipeline.RenderAsync(settings, projectDirectory, token, runProgress);
             finalState = "done";
         }
         catch (Exception) when (token.IsCancellationRequested)

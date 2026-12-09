@@ -55,6 +55,12 @@ public sealed class RenderSettings
     public bool HoldLastFrame { get; set; }
 
     /// <summary>
+    /// A split-screen video must fit into a 16:9 box this many pixels high (1080 = 1920x1080): with many tracks the
+    /// tiles are scaled down. 0 = no limit (every tile keeps the size of the recording).
+    /// </summary>
+    public int MaxSplitScreenHeight { get; set; } = 1080;
+
+    /// <summary>
     /// Easter egg: invert the colors of the finished video wherever <see cref="BadAppleVideoPath"/> is black
     /// (a black-and-white silhouette video such as "Bad Apple!!"). The sound is not changed.
     /// </summary>

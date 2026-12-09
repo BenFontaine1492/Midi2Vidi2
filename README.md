@@ -59,6 +59,7 @@ The settings area has three tabs.
 - **Tempo change**: plays the song faster or slower (in BPM; the whole song is stretched).
 - **Include drums**: play the notes on the drum channel (10) with the drum kit in `assets/drums`. Drums are only heard, they get no picture, so select at least one other track as well. The track's volume (and the velocity of each hit) sets how loud they are. A closed hi-hat cuts off a ringing open hi-hat. You can replace any file in `assets/drums` with your own sample of the same name.
 - **Play chords**: every note of a chord can be heard, while the picture still shows the highest note. **Balance chord volume** makes notes played together quieter, so chords are about as loud as single notes.
+- **Instrument volumes** (on by default): sets each track's volume from the instrument in its name, so low instruments don't drown out the rest of an orchestral MIDI file, e.g. Tuba/Double bass 0.5, Cello/Bassoon 0.6, Trombone 0.7, Viola/Horn 0.8, Flute/Violin 1. Names are matched by whole words and common abbreviations (`Vln`, `Vla`, `Celli`, `Cl`, `Tpt`, `Tromb`, …), so library prefixes like "CLAIRE Flute Gen Arts A KS" still work. **Instrument envelopes** (off by default) does the same for the envelope: soft attack and release for strings, winds and voices, a decaying sound for harp, piano and mallets. Tracks you changed by hand and drum tracks are left alone; **Reset settings for this file** re-applies the presets everywhere.
 - **Output file**: the name of the full video in `output/` (by default the name of the MIDI file).
 - **Reset settings for this file** goes back to the defaults (the instrument recording is kept).
 
@@ -144,6 +145,7 @@ A `Makefile` wraps these commands as well (`make render MIDI=... TRACK=1`, `make
 | `--chords` | off | Hear every note of a chord. The picture still shows the highest note |
 | `--balance-chords` | off | With `--chords`: notes sounding together get quieter, so chords are about as loud as single notes |
 | `--hold-frame` | off | Pauses between notes keep showing the last picture instead of a black screen, so short pauses do not flicker. The sound is unchanged |
+| `--max-height <pixels>` | 1080 | A split-screen video must fit into a 16:9 box this high (1080 = 1920x1080); with many tracks the tiles are scaled down. `0` = no limit |
 | `--bad-apple [<file>]` | off (`assets/badapple.mp4`) | Invert the colors wherever the black-and-white silhouette video `<file>` is black (e.g. the "Bad Apple!!" video, not included). In the `Makefile`: `BAD_APPLE=1 BAD_APPLE_VIDEO=<file>` |
 | `--adsr <a>,<d>,<s>,<r>` | `0,0,1,0` (off) | Note envelope: attack, decay and release in seconds, sustain level 0..1, e.g. `0.01,0.1,0.8,0.3` |
 | `--track-adsr <track>=<a>,<d>,<s>,<r>` | | Envelope for one track, overrides `--adsr`. Repeat for several tracks |

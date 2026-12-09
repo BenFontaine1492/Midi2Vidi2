@@ -6,10 +6,20 @@ namespace Midi2Vidi.Video;
 /// </summary>
 public static class VideoCombiner
 {
+    /// <summary>Share of <c>onProgress</c> that mixing the sound takes; encoding the picture takes the rest.</summary>
+    private const double AudioShare = 0.1;
+
     /// <param name="volumes">Volume factor per input (1 = unchanged, 0.6 = 40% quieter), same order as the paths.</param>
+    /// <param name="durationSeconds">Length of the longest input; only used for <paramref name="onProgress"/>.</param>
+    /// <param name="onProgress">Optional: called with how far the work is (0..1).</param>
+    /// <param name="maxHeight">
+    /// The whole video must fit into a 16:9 box this many pixels high (1080 = 1920x1080); the tiles are scaled down
+    /// to fit. 0 = no limit: every tile keeps the size of the track videos.
+    /// </param>
     public static async Task CombineAsync(
         IReadOnlyList<string> trackVideoPaths, IReadOnlyList<double> volumes, int tileWidth, int tileHeight,
-        string outputPath, CancellationToken cancellationToken = default)
+        string outputPath, CancellationToken cancellationToken = default,
+        double durationSeconds = 0, Action<double>? onProgress = null, int maxHeight = 0)
     {
         var count = trackVideoPaths.Count;
         if (count < 2)
@@ -19,6 +29,26 @@ public static class VideoCombiner
 
         // Grid as square as possible, filled row by row (2 tracks = side by side, 3-4 = 2x2, ...).
         var columns = (int)Math.Ceiling(Math.Sqrt(count));
+        var rows = (int)Math.Ceiling(count / (double)columns);
+
+        // Many full-size tiles make a huge video (53 tracks of 640x480 = 5120x3360) that is slow to encode and that
+        // many players cannot play. Scale the tiles down so the whole grid fits the limit.
+        var sourceTileWidth = tileWidth;
+        var sourceTileHeight = tileHeight;
+        if (maxHeight > 0)
+        {
+            var maxWidth = maxHeight * 16 / 9;
+            var scale = Math.Min(1.0, Math.Min(
+                maxWidth / (double)(columns * tileWidth), maxHeight / (double)(rows * tileHeight)));
+            // yuv420p needs even sizes.
+            tileWidth = Math.Max(2, (int)(tileWidth * scale) / 2 * 2);
+            tileHeight = Math.Max(2, (int)(tileHeight * scale) / 2 * 2);
+        }
+
+        var scaled = tileWidth != sourceTileWidth || tileHeight != sourceTileHeight;
+        Console.WriteLine($"Split screen: {columns}x{rows} tiles of {tileWidth}x{tileHeight} = "
+            + $"{columns * tileWidth}x{rows * tileHeight}"
+            + (scaled ? $" (tiles scaled down from {sourceTileWidth}x{sourceTileHeight})" : ""));
 
         var inputs = new List<string>();
         foreach (var path in trackVideoPaths)
@@ -26,7 +56,14 @@ public static class VideoCombiner
             inputs.AddRange(new[] { "-i", path });
         }
 
-        var videoInputs = string.Concat(Enumerable.Range(0, count).Select(index => $"[{index}:v]"));
+        // xstack stops the whole picture as soon as its shortest input ends (and padding the inputs with tpad made
+        // ffmpeg hang there), so every track video must already last until the end of the song: the render
+        // pipeline pads them with a pause. Each tile is scaled first, so the big full-size grid is never built.
+        var tileFilters = scaled
+            ? string.Concat(Enumerable.Range(0, count)
+                .Select(index => $"[{index}:v]scale={tileWidth}:{tileHeight}:flags=area,setsar=1[v{index}];"))
+            : "";
+        var videoInputs = string.Concat(Enumerable.Range(0, count).Select(index => scaled ? $"[v{index}]" : $"[{index}:v]"));
         var volumeFilters = string.Concat(Enumerable.Range(0, count)
             .Select(index => $"[{index}:a]volume={FFmpeg.Format(volumes[index])}[a{index}];"));
         var audioInputs = string.Concat(Enumerable.Range(0, count).Select(index => $"[a{index}]"));
@@ -51,20 +88,26 @@ public static class VideoCombiner
                 "-c:a", "pcm_f32le",
                 mixPath,
             };
-            await FFmpeg.RunAsync(audioArguments, cancellationToken);
+            await FFmpeg.RunAsync(audioArguments, cancellationToken,
+                FFmpeg.FractionOf(durationSeconds, onProgress is null ? null : fraction => onProgress(fraction * AudioShare)));
 
-            // xstack keeps showing the last frame of tracks that end earlier. The mixed sound is passed through unfiltered.
+            // The mix lasts as long as the longest track, so it sets the length of the video.
+            var videoLength = await FFmpeg.ProbeDurationAsync(mixPath, cancellationToken);
+
+            // The mixed sound is passed through unfiltered.
             var videoArguments = new List<string>(inputs) { "-i", mixPath };
             videoArguments.AddRange(new[]
             {
-                "-filter_complex", $"{videoInputs}xstack=inputs={count}:layout={layout}:fill=black[video]",
+                "-filter_complex", $"{tileFilters}{videoInputs}xstack=inputs={count}:layout={layout}:fill=black[video]",
                 "-map", "[video]", "-map", $"{count}:a",
+                "-t", FFmpeg.Format(videoLength),
                 "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
                 "-c:a", "aac", "-b:a", "192k",
                 "-movflags", "+faststart",
                 outputPath,
             });
-            await FFmpeg.RunAsync(videoArguments, cancellationToken);
+            await FFmpeg.RunAsync(videoArguments, cancellationToken, FFmpeg.FractionOf(videoLength,
+                onProgress is null ? null : fraction => onProgress(AudioShare + (1 - AudioShare) * fraction)));
         }
         finally
         {

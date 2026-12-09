@@ -69,7 +69,13 @@ public sealed class VideoRenderer
 
     public int UnplayableSegmentCount { get; private set; }
 
-    public async Task RenderAsync(IReadOnlyList<Segment> segments, string outputPath, CancellationToken cancellationToken = default)
+    /// <summary>Share of <c>onProgress</c> that rendering the clips takes; joining them takes the rest.</summary>
+    private const double ClipRenderingShare = 0.85;
+
+    /// <param name="onProgress">Optional: called with how far the render is (0..1).</param>
+    public async Task RenderAsync(
+        IReadOnlyList<Segment> segments, string outputPath, CancellationToken cancellationToken = default,
+        Action<double>? onProgress = null)
     {
         var timeline = BuildFrameTimeline(segments);
         if (timeline.Count == 0)
@@ -80,7 +86,10 @@ public sealed class VideoRenderer
         var distinctClips = timeline.Distinct().ToList();
         Console.WriteLine($"Timeline: {timeline.Count} clips, {distinctClips.Count} distinct. Cache: {cacheDirectory}");
 
-        await RenderClipsAsync(distinctClips, cancellationToken);
+        await RenderClipsAsync(distinctClips, cancellationToken,
+            onProgress is null ? null : fraction => onProgress(fraction * ClipRenderingShare));
+        onProgress?.Invoke(ClipRenderingShare);
+        var timelineSeconds = FramesToSeconds(timeline.Sum(clip => clip.FrameCount));
 
         var concatListPath = Path.Combine(cacheDirectory, $"concat_{Guid.NewGuid():N}.txt");
         try
@@ -106,7 +115,10 @@ public sealed class VideoRenderer
                 "-c:a", "aac", "-b:a", "192k",
                 "-movflags", "+faststart",
                 outputPath,
-            }, cancellationToken);
+            }, cancellationToken, onProgress is null || timelineSeconds <= 0
+                ? null
+                : seconds => onProgress(ClipRenderingShare + (1 - ClipRenderingShare) * Math.Min(1, seconds / timelineSeconds)));
+            onProgress?.Invoke(1);
         }
         finally
         {
@@ -179,7 +191,8 @@ public sealed class VideoRenderer
         return timeline;
     }
 
-    private async Task RenderClipsAsync(IReadOnlyList<ClipKey> clips, CancellationToken cancellationToken)
+    private async Task RenderClipsAsync(
+        IReadOnlyList<ClipKey> clips, CancellationToken cancellationToken, Action<double>? onProgress)
     {
         var missingClips = clips.Where(clip => !File.Exists(Path.Combine(cacheDirectory, clip.FileName))).ToList();
         Console.WriteLine($"Rendering {missingClips.Count} new clips ({clips.Count - missingClips.Count} cached)...");
@@ -211,6 +224,7 @@ public sealed class VideoRenderer
             }
 
             var done = Interlocked.Increment(ref renderedCount);
+            onProgress?.Invoke(done / (double)missingClips.Count);
             if (done % 10 == 0 || done == missingClips.Count)
             {
                 Console.WriteLine($"  rendered {done}/{missingClips.Count} clips");

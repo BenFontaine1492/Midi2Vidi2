@@ -45,10 +45,13 @@ public sealed class MidiSong
 /// <summary>Turns a MIDI file plus <see cref="RenderSettings"/> into a video. Progress is written to the console.</summary>
 public static class RenderPipeline
 {
+    /// <param name="progress">Optional: receives the steps of the render and how far each one is, for a progress bar.</param>
     /// <returns>The full path of the written video.</returns>
     public static async Task<string> RenderAsync(
-        RenderSettings settings, string projectDirectory, CancellationToken cancellationToken = default)
+        RenderSettings settings, string projectDirectory, CancellationToken cancellationToken = default,
+        RenderProgress? progress = null)
     {
+        progress ??= new RenderProgress();
         var stopwatch = Stopwatch.StartNew();
         var midiPath = ProjectPaths.ResolveInputPath(settings.MidiPath, projectDirectory);
         var song = MidiSong.Load(midiPath, settings.IncludeDrums);
@@ -172,21 +175,23 @@ public static class RenderPipeline
                 + "select or show at least one other track.");
         }
 
-        // When drums or hidden tracks go on after the last shown note, the shown tracks get a pause at the end
-        // so the video lasts as long as the sound.
-        var soundOnlyEnd = Math.Max(
+        // Every shown track gets a pause at the end, so all track videos last until the end of the song: as long as
+        // the longest shown track, and as long as drums or hidden tracks that go on after the last shown note.
+        // ffmpeg's split screen (xstack) cannot handle a tile whose video ends early: the picture stopped there,
+        // and with padding inside ffmpeg (tpad) it hung.
+        var songEnd = Math.Max(
             drumHits.Count > 0 ? drumHits.Max(hit => hit.EndSeconds) : 0,
             segmentsByTrack
-                .Where(track => IsHidden(track.TrackIndex) && track.Segments.Count > 0)
+                .Where(track => track.Segments.Count > 0)
                 .Select(track => track.Segments[^1].EndSeconds)
                 .DefaultIfEmpty(0)
                 .Max());
         foreach (var track in segmentsByTrack.Where(track => !IsHidden(track.TrackIndex)))
         {
             var trackEnd = track.Segments.Count > 0 ? track.Segments[^1].EndSeconds : 0;
-            if (soundOnlyEnd > trackEnd)
+            if (songEnd > trackEnd)
             {
-                track.Segments.Add(new Segment(null, trackEnd, soundOnlyEnd));
+                track.Segments.Add(new Segment(null, trackEnd, songEnd));
             }
         }
 
@@ -303,9 +308,35 @@ public static class RenderPipeline
             ? Path.Combine(cacheRoot, $"nolayers_{Guid.NewGuid():N}.mp4")
             : renderedPath;
 
+        // The steps of the progress bar. The weights are rough guesses of how long each step takes.
+        bool NeedsOwnMix(int trackIndex) => audioMixer is not null && (useChords || !envelopes[trackIndex].IsNeutral);
+        var pictureSteps = new Dictionary<int, RenderProgress.Step>();
+        var soundSteps = new Dictionary<int, RenderProgress.Step>();
+        foreach (var (trackIndex, _, _) in shownTracks)
+        {
+            var name = shownTracks.Count > 1 ? $"Track {trackIndex}: " : "";
+            pictureSteps[trackIndex] = progress.AddStep(name + "rendering the picture", 6);
+            if (NeedsOwnMix(trackIndex))
+            {
+                soundSteps[trackIndex] = progress.AddStep(name + "mixing the sound", 1);
+            }
+        }
+
+        // Combining decodes every track video at once: measured at about a third of the time of rendering the tracks,
+        // so its weight grows with the number of tracks.
+        var combineStep = shownTracks.Count > 1
+            ? progress.AddStep($"Combining {shownTracks.Count} tracks into a split-screen video", 2.0 * shownTracks.Count)
+            : null;
+        var layerSteps = hiddenTracks.ToDictionary(
+            track => track.TrackIndex, track => progress.AddStep($"Track {track.TrackIndex}: mixing the sound (sound only)", 1));
+        var drumStep = drumHits.Count > 0 ? progress.AddStep("Mixing the drums", 1) : null;
+        var overlayStep = hasSoundLayers ? progress.AddStep("Mixing the sound-only layers into the video", 1) : null;
+        var badAppleStep = badAppleVideoPath is not null ? progress.AddStep("BadApplifying", 4) : null;
+
         // One track renders straight to the output; several tracks render to temporary files that are then tiled and mixed.
         var trackVideoPaths = new List<string>();
         var layerPaths = new List<string>();
+        var stepStopwatch = Stopwatch.StartNew();
         try
         {
             foreach (var (trackIndex, segments, notes) in shownTracks)
@@ -320,9 +351,12 @@ public static class RenderPipeline
                 }
 
                 var envelope = envelopes[trackIndex];
-                if (audioMixer is null || (!useChords && envelope.IsNeutral))
+                var pictureStep = pictureSteps[trackIndex];
+                pictureStep.Begin();
+                if (!NeedsOwnMix(trackIndex))
                 {
-                    await renderer.RenderAsync(segments, trackOutputPath, cancellationToken);
+                    await renderer.RenderAsync(segments, trackOutputPath, cancellationToken, pictureStep.Report);
+                    pictureStep.Complete();
                 }
                 else
                 {
@@ -331,11 +365,16 @@ public static class RenderPipeline
                     var mixPath = Path.ChangeExtension(pictureOnlyPath, ".f32");
                     try
                     {
-                        await renderer.RenderAsync(segments, pictureOnlyPath, cancellationToken);
-                        await audioMixer.MixAsync(
+                        await renderer.RenderAsync(segments, pictureOnlyPath, cancellationToken, pictureStep.Report);
+                        pictureStep.Complete();
+                        var soundStep = soundSteps[trackIndex];
+                        soundStep.Begin();
+                        await audioMixer!.MixAsync(
                             HeardNotes(trackIndex, segments, notes), segments[^1].EndSeconds,
                             useChords && settings.BalanceChordVolume, envelope, mixPath, cancellationToken);
+                        soundStep.Report(0.7);
                         await NoteAudioMixer.MuxAsync(pictureOnlyPath, mixPath, trackOutputPath, cancellationToken);
+                        soundStep.Complete();
                     }
                     finally
                     {
@@ -357,12 +396,19 @@ public static class RenderPipeline
 
             if (trackVideoPaths.Count > 1)
             {
+                Console.WriteLine($"All tracks rendered in {stepStopwatch.Elapsed.TotalSeconds:0.#}s.");
+                stepStopwatch.Restart();
                 Console.WriteLine($"Combining {trackVideoPaths.Count} tracks into a split-screen video...");
                 var volumes = shownTracks
                     .Select(track => settings.TrackVolumes.GetValueOrDefault(track.TrackIndex, 1.0))
                     .ToList();
+                combineStep!.Begin();
+                var combinedLength = shownTracks.Max(track => track.Segments.Count > 0 ? track.Segments[^1].EndSeconds : 0);
                 await VideoCombiner.CombineAsync(
-                    trackVideoPaths, volumes, renderer.OutputWidth, renderer.OutputHeight, withoutLayersPath, cancellationToken);
+                    trackVideoPaths, volumes, renderer.OutputWidth, renderer.OutputHeight, withoutLayersPath, cancellationToken,
+                    combinedLength, combineStep.Report, settings.MaxSplitScreenHeight);
+                combineStep.Complete();
+                Console.WriteLine($"Combined in {stepStopwatch.Elapsed.TotalSeconds:0.#}s.");
             }
 
             if (hasSoundLayers)
@@ -373,6 +419,7 @@ public static class RenderPipeline
                 foreach (var (trackIndex, segments, notes) in hiddenTracks)
                 {
                     Console.WriteLine($"--- Track {trackIndex} (sound only) ---");
+                    layerSteps[trackIndex].Begin();
                     var layerPath = Path.Combine(cacheRoot, $"layer{trackIndex}_{Guid.NewGuid():N}.f32");
                     layerPaths.Add(layerPath);
                     audioMixer ??= new NoteAudioMixer(videoPath, videoInfo, sampleLibrary, renderer.CacheDirectory);
@@ -380,17 +427,20 @@ public static class RenderPipeline
                         HeardNotes(trackIndex, segments, notes), videoLength, useChords && settings.BalanceChordVolume,
                         envelopes[trackIndex], layerPath, cancellationToken);
                     layers.Add((layerPath, settings.TrackVolumes.GetValueOrDefault(trackIndex, 1.0)));
+                    layerSteps[trackIndex].Complete();
                 }
 
                 if (drumHits.Count > 0)
                 {
                     Console.WriteLine("--- Drums ---");
+                    drumStep!.Begin();
                     var drumsPath = Path.Combine(cacheRoot, $"drums_{Guid.NewGuid():N}.f32");
                     layerPaths.Add(drumsPath);
                     // The drum mixer applies the track volumes itself, per hit.
                     await new DrumMixer(projectDirectory, cacheRoot, videoInfo).MixAsync(
                         drumHits, settings.TrackVolumes, videoLength, drumsPath, cancellationToken);
                     layers.Add((drumsPath, 1.0));
+                    drumStep.Complete();
                 }
 
                 // With several shown tracks their volumes are already applied by the split-screen mix.
@@ -398,7 +448,10 @@ public static class RenderPipeline
                     ? settings.TrackVolumes.GetValueOrDefault(shownTracks[0].TrackIndex, 1.0)
                     : 1.0;
                 Console.WriteLine("Mixing the sound-only layers into the video...");
-                await AudioOverlay.AddAsync(withoutLayersPath, shownVolume, layers, renderedPath, cancellationToken);
+                overlayStep!.Begin();
+                await AudioOverlay.AddAsync(
+                    withoutLayersPath, shownVolume, layers, renderedPath, cancellationToken, overlayStep.Report);
+                overlayStep.Complete();
             }
 
             if (badAppleVideoPath is not null)
@@ -406,7 +459,10 @@ public static class RenderPipeline
                 Console.WriteLine("BadApplifying...");
                 // The silhouette runs along the song, so a preview starts it at the preview's position in the song.
                 var songTime = Math.Max(0, settings.PreviewStartSeconds ?? 0);
-                await BadApplifier.ApplyAsync(renderedPath, badAppleVideoPath, outputPath, songTime, cancellationToken);
+                badAppleStep!.Begin();
+                await BadApplifier.ApplyAsync(
+                    renderedPath, badAppleVideoPath, outputPath, songTime, cancellationToken, badAppleStep.Report);
+                badAppleStep.Complete();
             }
         }
         finally
@@ -427,6 +483,7 @@ public static class RenderPipeline
             }
         }
 
+        progress.Finish();
         Console.WriteLine($"Done in {stopwatch.Elapsed.TotalSeconds:0.#}s: {outputPath}");
         return outputPath;
     }

@@ -27,6 +27,13 @@ public static class FFmpeg
 
     public static string Format(double value) => value.ToString("0.######", Invariant);
 
+    /// <summary>
+    /// Turns a fraction callback (0..1) into a callback for <see cref="RunAsync"/>'s seconds, for an output that will be
+    /// <paramref name="totalSeconds"/> long. Null when there is nothing to report to or the length is unknown.
+    /// </summary>
+    public static Action<double>? FractionOf(double totalSeconds, Action<double>? onFraction) =>
+        onFraction is null || totalSeconds <= 0 ? null : seconds => onFraction(Math.Min(1, seconds / totalSeconds));
+
     /// <summary>Deletes a file if possible. A file still held open (e.g. by a just-killed ffmpeg) is left behind.</summary>
     public static void TryDelete(string path)
     {
@@ -39,11 +46,31 @@ public static class FFmpeg
         }
     }
 
-    public static async Task RunAsync(IEnumerable<string> arguments, CancellationToken cancellationToken = default)
+    /// <param name="onTimeSeconds">
+    /// Optional: called with how many seconds of the output ffmpeg has written so far (from its -progress output).
+    /// </param>
+    public static async Task RunAsync(
+        IEnumerable<string> arguments, CancellationToken cancellationToken = default, Action<double>? onTimeSeconds = null)
     {
         var allArguments = new List<string> { "-hide_banner", "-nostdin", "-y", "-v", "error" };
+        Action<string>? onOutputLine = null;
+        if (onTimeSeconds is not null)
+        {
+            // ffmpeg then writes "key=value" lines to stdout about twice a second, e.g. "out_time_us=12345678".
+            allArguments.AddRange(new[] { "-progress", "pipe:1", "-nostats" });
+            onOutputLine = line =>
+            {
+                if (line.StartsWith("out_time_us=", StringComparison.Ordinal)
+                    && long.TryParse(line.AsSpan("out_time_us=".Length), NumberStyles.Integer, Invariant, out var microseconds)
+                    && microseconds >= 0)
+                {
+                    onTimeSeconds(microseconds / 1_000_000.0);
+                }
+            };
+        }
+
         allArguments.AddRange(arguments);
-        await RunProcessAsync("ffmpeg", allArguments, cancellationToken);
+        await RunProcessAsync("ffmpeg", allArguments, cancellationToken, onOutputLine);
     }
 
     public static async Task<MediaInfo> ProbeAsync(string path, CancellationToken cancellationToken = default)
@@ -94,6 +121,16 @@ public static class FFmpeg
             video.GetProperty("width").GetInt32(),
             video.GetProperty("height").GetInt32(),
             hasAudio);
+    }
+
+    /// <summary>Length of any media file in seconds (also audio-only files, unlike <see cref="ProbeAsync"/>).</summary>
+    public static async Task<double> ProbeDurationAsync(string path, CancellationToken cancellationToken = default)
+    {
+        var output = await RunProcessAsync("ffprobe", new[]
+        {
+            "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", path,
+        }, cancellationToken);
+        return double.Parse(output.Trim(), Invariant);
     }
 
     /// <summary>Fails early with a helpful message if ffmpeg/ffprobe are not installed.</summary>
@@ -209,7 +246,8 @@ public static class FFmpeg
     }
 
     private static async Task<string> RunProcessAsync(
-        string executable, IEnumerable<string> arguments, CancellationToken cancellationToken)
+        string executable, IEnumerable<string> arguments, CancellationToken cancellationToken,
+        Action<string>? onStandardOutputLine = null)
     {
         var startInfo = new ProcessStartInfo(ResolveTool(executable))
         {
@@ -240,7 +278,9 @@ public static class FFmpeg
         });
 
         // Read both streams concurrently so a full pipe buffer can never deadlock the child process.
-        var standardOutputTask = process.StandardOutput.ReadToEndAsync(cancellationToken);
+        var standardOutputTask = onStandardOutputLine is null
+            ? process.StandardOutput.ReadToEndAsync(cancellationToken)
+            : ReadLinesAsync(process.StandardOutput, onStandardOutputLine, cancellationToken);
         var standardErrorTask = process.StandardError.ReadToEndAsync(cancellationToken);
         await process.WaitForExitAsync(cancellationToken);
         var standardOutput = await standardOutputTask;
@@ -260,5 +300,17 @@ public static class FFmpeg
         }
 
         return standardOutput;
+    }
+
+    /// <summary>Hands every line to <paramref name="onLine"/> as it arrives; returns an empty string.</summary>
+    private static async Task<string> ReadLinesAsync(
+        StreamReader reader, Action<string> onLine, CancellationToken cancellationToken)
+    {
+        while (await reader.ReadLineAsync(cancellationToken) is string line)
+        {
+            onLine(line);
+        }
+
+        return string.Empty;
     }
 }

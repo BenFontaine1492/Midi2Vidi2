@@ -13,7 +13,7 @@ public static class AudioOverlay
     /// <param name="layers">Raw audio files with their volume factor.</param>
     public static async Task AddAsync(
         string videoPath, double videoVolume, IReadOnlyList<(string RawPath, double Volume)> layers, string outputPath,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, Action<double>? onProgress = null)
     {
         var videoInfo = await FFmpeg.ProbeAsync(videoPath, cancellationToken);
 
@@ -59,6 +59,6 @@ public static class AudioOverlay
         });
 
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(outputPath))!);
-        await FFmpeg.RunAsync(arguments, cancellationToken);
+        await FFmpeg.RunAsync(arguments, cancellationToken, FFmpeg.FractionOf(videoInfo.DurationSeconds, onProgress));
     }
 }

@@ -34,6 +34,16 @@
   .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 10px; }
   canvas { width: 100%; height: 180px; display: block; background: #111318; border-radius: 5px; cursor: pointer; touch-action: none; }
   video { width: 100%; background: #000; border-radius: 5px; display: block; margin-top: 12px; }
+  #progressBox { margin-top: 10px; }
+  .progress-head { display: flex; gap: 12px; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+  .progress-head #progressStage { flex-grow: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .progress-head #progressPercent { font-variant-numeric: tabular-nums; }
+  .progress-track { height: 8px; background: #14161b; border: 1px solid var(--line); border-radius: 5px; overflow: hidden; }
+  #progressFill { height: 100%; width: 0; background: var(--accent); transition: width .3s ease; }
+  #progressBox.failed #progressFill { background: var(--bad); }
+  #progressBox.cancelled #progressFill { background: var(--muted); }
+  #progressBox.done #progressFill { background: var(--good); }
+  #progressBox + details summary { margin-top: 6px; }
   pre#log { max-height: 240px; overflow: auto; background: #111318; padding: 8px; border-radius: 5px; font-size: 12px; margin: 8px 0 0; white-space: pre-wrap; }
   details summary { cursor: pointer; color: var(--muted); margin-top: 10px; }
   details > .grid { margin-top: 10px; }
@@ -68,6 +78,9 @@
   #trackRows tr.selected td, #trackRows tr.detail td { background: rgba(79, 140, 255, 0.08); }
   #trackRows tr.detail td { border-top: none; padding: 4px 12px 14px 34px; }
   #trackRows td.summary { color: var(--muted); font-size: 12px; }
+  .section-head { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+  .section-head h2 { flex-grow: 1; margin: 0; }
+  .section-head button { font-size: 12px; padding: 2px 8px; }
   .chevron { background: none; border: none; padding: 2px 6px; color: var(--muted); transition: transform .15s; }
   .chevron.open { transform: rotate(90deg); }
   .track-detail { display: flex; flex-wrap: wrap; gap: 12px 32px; }
@@ -120,7 +133,10 @@
 <main>
   <div>
     <section>
-      <h2>Tracks</h2>
+      <div class="section-head">
+        <h2>Tracks</h2>
+        <button id="toggleAllTracks" hidden>Select all</button>
+      </div>
       <div class="table-scroll">
       <table>
         <thead>
@@ -147,6 +163,18 @@
         <div class="grid">
           <label for="holdLastFrame">Keep picture during pauses</label>
           <span><input id="holdLastFrame" type="checkbox"><span class="info" tabindex="0" title="Between two notes, keep showing the last picture until the next note starts, instead of a black screen. Stops flickering when notes have very short pauses. The sound is not changed.">i</span></span>
+
+          <label for="maxSplitScreenHeight">Split-screen size</label>
+          <span>
+            <select id="maxSplitScreenHeight">
+              <option value="720">up to 720p</option>
+              <option value="1080">up to 1080p</option>
+              <option value="1440">up to 1440p</option>
+              <option value="2160">up to 4K</option>
+              <option value="0">no limit</option>
+            </select>
+            <span class="info" tabindex="0" title="With several shown tracks, the whole split-screen video must fit into this 16:9 size; the tiles are scaled down. Larger sizes take much longer to render (no limit: 50 tracks make a 5120x3360 video, which many players cannot play). A single track is never scaled.">i</span>
+          </span>
 
           <label for="badApplify">BadApplify</label>
           <span><input id="badApplify" type="checkbox"><span class="info" tabindex="0" title="Easter egg: lays a black-and-white silhouette video (like &quot;Bad Apple!!&quot;) over the video and inverts the colors wherever the silhouette is black. The sound is not changed.">i</span></span>
@@ -180,6 +208,12 @@
 
         <label for="chords">Play chords</label>
         <span><input id="chords" type="checkbox"><span class="info" tabindex="0" title="Hear every note that is played; the picture shows the highest note">i</span></span>
+
+        <label for="volumePresets">Instrument volumes</label>
+        <span><input id="volumePresets" type="checkbox"><span class="info" tabindex="0" title="Sets each track's volume from the instrument in its name, so low instruments do not drown out the rest: e.g. Tuba 0.5, Cello 0.6, Trombone 0.7, Flute and Violin 1. Tracks whose volume you changed yourself keep it; drum tracks are not changed.">i</span></span>
+
+        <label for="envelopePresets">Instrument envelopes</label>
+        <span><input id="envelopePresets" type="checkbox"><span class="info" tabindex="0" title="Gives each track an envelope that suits the instrument in its name: soft attack and release for strings, winds and voices, a decaying sound for harp, piano and mallets, a long ring for timpani. Tracks whose envelope you changed yourself keep it; drum tracks are not changed.">i</span></span>
       </div>
       <details id="advancedSettings">
         <summary>Advanced</summary>
@@ -219,12 +253,18 @@
         <label title="Render a new preview as soon as a setting changes"><input id="autoPreview" type="checkbox"> Auto preview</label>
         <span id="statusText"></span>
       </div>
+      <div id="progressBox" hidden>
+        <div class="progress-head"><span id="progressStage"></span><span id="progressPercent"></span></div>
+        <div class="progress-track" role="progressbar" aria-label="Render progress" aria-valuemin="0" aria-valuemax="100">
+          <div id="progressFill"></div>
+        </div>
+      </div>
+      <details id="logDetails"><summary>Log</summary><pre id="log"></pre></details>
       <video id="player" controls hidden></video>
       <div class="row" id="resultRow" hidden>
         <span id="resultText" class="hint"></span>
         <button id="openFolderButton" hidden>Open output folder</button>
       </div>
-      <details id="logDetails"><summary>Log</summary><pre id="log"></pre></details>
     </section>
   </div>
 </main>
@@ -341,14 +381,15 @@
 const AUTO_PREVIEW_DELAY_MS = 600;
 const DEFAULTS = {
   transpose: 12, sampleOffset: 0.06, bpmOffset: 0, includeDrums: false, chords: false, balanceChords: false,
-  holdLastFrame: false, badApplify: false, badAppleVideoPath: 'assets/badapple.mp4', outputName: '',
+  volumePresets: true, envelopePresets: false,
+  holdLastFrame: false, maxSplitScreenHeight: '1080', badApplify: false, badAppleVideoPath: 'assets/badapple.mp4', outputName: '',
   videoPath: 'assets/notes.mp4', timestampsPath: 'assets/notesTimestamps.txt', basePitch: 62, previewStart: 0,
   previewLength: 10, selectedTrack: null,
 };
 const ENVELOPE_DEFAULTS = { attack: 0, decay: 0, sustain: 100, release: 0 }; // ms, ms, %, ms (per track)
 const TRACK_DEFAULTS = { use: false, transpose: 0, volume: 1, exclude: '', hidePicture: false, ...ENVELOPE_DEFAULTS };
 const ENVELOPE_FIELDS = Object.keys(ENVELOPE_DEFAULTS);
-const GLOBAL_FIELDS = ['transpose', 'sampleOffset', 'bpmOffset', 'includeDrums', 'chords', 'balanceChords', 'holdLastFrame', 'badApplify', 'badAppleVideoPath', 'outputName', 'videoPath', 'timestampsPath', 'basePitch', 'previewLength'];
+const GLOBAL_FIELDS = ['transpose', 'sampleOffset', 'bpmOffset', 'includeDrums', 'chords', 'balanceChords', 'volumePresets', 'envelopePresets', 'holdLastFrame', 'maxSplitScreenHeight', 'badApplify', 'badAppleVideoPath', 'outputName', 'videoPath', 'timestampsPath', 'basePitch', 'previewLength'];
 /** Fields that do not change how the preview sounds or looks. */
 const NO_PREVIEW_FIELDS = ['outputName'];
 /** Inputs of the opened track -> key in its track settings. */
@@ -459,6 +500,107 @@ function songLength() {
   return end * stretch();
 }
 
+// ---------- instrument presets ----------
+
+/** Envelopes per instrument family (ms, ms, %, ms), used by "Instrument envelopes". */
+const ENVELOPE_PRESETS = {
+  bowed:    { attack: 40, decay: 0,   sustain: 100, release: 250 },
+  woodwind: { attack: 20, decay: 0,   sustain: 100, release: 150 },
+  brass:    { attack: 30, decay: 0,   sustain: 100, release: 200 },
+  voice:    { attack: 60, decay: 0,   sustain: 100, release: 300 },
+  plucked:  { attack: 0,  decay: 600, sustain: 50,  release: 400 },
+  piano:    { attack: 0,  decay: 800, sustain: 60,  release: 300 },
+  mallet:   { attack: 0,  decay: 400, sustain: 40,  release: 500 },
+  organ:    { attack: 10, decay: 0,   sustain: 100, release: 100 },
+  timpani:  { attack: 0,  decay: 0,   sustain: 100, release: 500 },
+};
+
+/**
+ * Instruments recognised in track names. A keyword matches whole words of the name (case ignored); keywords of
+ * 3+ letters also match the start of a word ("horn" -> "Horns", "tromb" -> "Trombones"). When several match, the
+ * longest keyword wins, so "Bass Clarinet" is a bass clarinet, not a clarinet or a bass.
+ * volume null = percussion: such tracks are left alone.
+ */
+const INSTRUMENT_PRESETS = [
+  // Strings
+  { keys: ['violin', 'vln', 'vl', 'geige', 'violine'], volume: 1.0, envelope: 'bowed' },
+  { keys: ['viola', 'vla', 'bratsche'], volume: 0.8, envelope: 'bowed' },
+  { keys: ['cello', 'celli', 'vc', 'violoncello'], volume: 0.6, envelope: 'bowed' },
+  { keys: ['contrabass', 'double bass', 'kontrabass', 'cb'], volume: 0.5, envelope: 'bowed' },
+  { keys: ['bass'], volume: 0.5, envelope: 'bowed' },
+  // Woodwinds
+  { keys: ['piccolo', 'picc'], volume: 0.8, envelope: 'woodwind' },
+  { keys: ['flute', 'fl', 'flöte', 'querflöte', 'flauto'], volume: 1.0, envelope: 'woodwind' },
+  { keys: ['oboe', 'ob'], volume: 0.9, envelope: 'woodwind' },
+  { keys: ['english horn', 'cor anglais', 'englischhorn'], volume: 0.8, envelope: 'woodwind' },
+  { keys: ['clarinet', 'clar', 'cl', 'klarinette'], volume: 0.9, envelope: 'woodwind' },
+  { keys: ['bass clarinet', 'bass clar', 'bass cl', 'bassklarinette'], volume: 0.6, envelope: 'woodwind' },
+  { keys: ['bassoon', 'bsn', 'fagott'], volume: 0.6, envelope: 'woodwind' },
+  { keys: ['contrabassoon', 'contra bassoon', 'kontrafagott'], volume: 0.5, envelope: 'woodwind' },
+  { keys: ['sax'], volume: 0.8, envelope: 'woodwind' },
+  { keys: ['soprano sax', 'alto sax'], volume: 0.9, envelope: 'woodwind' },
+  { keys: ['tenor sax'], volume: 0.8, envelope: 'woodwind' },
+  { keys: ['baritone sax', 'bariton sax', 'bari sax'], volume: 0.6, envelope: 'woodwind' },
+  // Brass
+  { keys: ['trumpet', 'tpt', 'trp', 'trompete', 'tromba'], volume: 0.9, envelope: 'brass' },
+  { keys: ['horn', 'hn', 'french horn', 'corno'], volume: 0.8, envelope: 'brass' },
+  { keys: ['trombone', 'tromb', 'tbn', 'posaune'], volume: 0.7, envelope: 'brass' },
+  { keys: ['bass trombone', 'bass tromb', 'bassposaune'], volume: 0.6, envelope: 'brass' },
+  { keys: ['tuba', 'tba', 'cimbasso'], volume: 0.5, envelope: 'brass' },
+  // Keys, harp, pitched percussion
+  { keys: ['harp', 'harfe'], volume: 1.0, envelope: 'plucked' },
+  { keys: ['celesta', 'glock', 'xylo', 'vibraphone', 'marimba', 'bells', 'chimes'], volume: 0.9, envelope: 'mallet' },
+  { keys: ['piano', 'pno', 'klavier'], volume: 0.8, envelope: 'piano' },
+  { keys: ['organ', 'orgel'], volume: 0.7, envelope: 'organ' },
+  { keys: ['timpani', 'timp', 'pauke'], volume: 0.6, envelope: 'timpani' },
+  // Voices
+  { keys: ['choir', 'chor', 'soprano', 'sopran'], volume: 1.0, envelope: 'voice' },
+  { keys: ['alto', 'alt'], volume: 0.9, envelope: 'voice' },
+  { keys: ['tenor'], volume: 0.8, envelope: 'voice' },
+  { keys: ['baritone', 'bariton'], volume: 0.6, envelope: 'voice' },
+  // Unpitched percussion: not changed
+  { keys: ['drum', 'bass drum', 'snare', 'cymbal', 'crash', 'triangle', 'gong', 'tam tam', 'tamtam', 'perc',
+    'tambourine', 'woodblock', 'hihat', 'hi hat'], volume: null, envelope: null },
+];
+
+const keywordWordMatches = (word, keyword) => word === keyword || (keyword.length >= 3 && word.startsWith(keyword));
+
+/** The preset for a track name, or null when no instrument is recognised or it is percussion. */
+function instrumentPreset(name) {
+  const words = name.toLowerCase().split(/[^a-zäöüß]+/).filter(Boolean);
+  let best = null, bestLength = 0;
+  for (const preset of INSTRUMENT_PRESETS) {
+    for (const key of preset.keys) {
+      if (key.length <= bestLength) continue;
+      const keyWords = key.split(' ');
+      const found = words.some((_, start) =>
+        keyWords.every((keyWord, offset) => words[start + offset] !== undefined && keywordWordMatches(words[start + offset], keyWord)));
+      if (found) { best = preset; bestLength = key.length; }
+    }
+  }
+  return best?.volume == null ? null : best;
+}
+
+/**
+ * Sets volume and envelope of every track that the user has not changed by hand: to the instrument preset while the
+ * toggle is on, back to neutral while it is off.
+ */
+function applyInstrumentPresets() {
+  if (!song) return;
+  for (const track of song.tracks) {
+    if (track.drumNotes > 0) continue;
+    const s = trackSettings(track.index);
+    // Settings saved before the presets existed: anything not neutral was set by hand.
+    s.volumeEdited ??= Number(s.volume) !== 1;
+    s.envelopeEdited ??= !isEnvelopeOff(s);
+    const preset = instrumentPreset(track.name);
+    if (!s.volumeEdited) s.volume = settings.volumePresets && preset ? preset.volume : 1;
+    if (!s.envelopeEdited) {
+      Object.assign(s, settings.envelopePresets && preset ? ENVELOPE_PRESETS[preset.envelope] : ENVELOPE_DEFAULTS);
+    }
+  }
+}
+
 // ---------- loading ----------
 
 async function loadFileList(selectPath) {
@@ -494,6 +636,7 @@ async function reloadSong(path) {
     const first = song.tracks.find(t => t.noteCount > 0);
     if (first) trackSettings(first.index).use = true;
   }
+  applyInstrumentPresets();
 
   $('songInfo').textContent = `${song.tracks.length} track(s), start tempo ${Math.round(song.initialBpm * 100) / 100} BPM`
     + (song.tempoChanges ? `, ${song.tempoChanges} tempo change(s)` : '');
@@ -583,6 +726,7 @@ function renderTracks() {
     checkbox.checked = hasNotes && trackSetting.use;
     checkbox.addEventListener('input', () => {
       trackSetting.use = checkbox.checked;
+      updateToggleAllTracks();
       saveSettings();
       updateTimeline();
       schedulePreview();
@@ -599,8 +743,32 @@ function renderTracks() {
     body.appendChild(row);
   }
 
+  updateToggleAllTracks();
   placeTrackDetail();
 }
+
+/** Tracks that can be used: the ones whose "Use" checkbox is not disabled. */
+function usableTracks() {
+  return song ? song.tracks.filter(track => track.noteCount > 0) : [];
+}
+
+/** The button reads "Deselect all" once every usable track is used, otherwise "Select all". */
+function updateToggleAllTracks() {
+  const button = $('toggleAllTracks');
+  const tracks = usableTracks();
+  button.hidden = tracks.length < 2;
+  button.textContent = tracks.every(track => trackSettings(track.index).use) ? 'Deselect all' : 'Select all';
+}
+
+$('toggleAllTracks').addEventListener('click', () => {
+  const tracks = usableTracks();
+  const use = !tracks.every(track => trackSettings(track.index).use);
+  for (const track of tracks) trackSettings(track.index).use = use;
+  renderTracks();
+  saveSettings();
+  updateTimeline();
+  schedulePreview();
+});
 
 /** The track whose settings are open, or null. */
 function selectedTrack() {
@@ -672,6 +840,7 @@ for (const [id, key] of Object.entries(TRACK_INPUTS)) {
       input.classList.toggle('invalid', parseExclusions(input.value) === null);
     }
     else s[key] = input.value === '' ? (key === 'volume' ? 1 : 0) : Number(input.value);
+    if (key === 'volume') s.volumeEdited = true;
     saveSettings();
     updateRowSummary(current.index);
     updateTimeline();
@@ -858,6 +1027,7 @@ for (const key of ENVELOPE_FIELDS) {
     const current = selectedTrack();
     if (!current) return;
     trackSettings(current.index)[key] = Number(event.target.value);
+    trackSettings(current.index).envelopeEdited = true;
     saveSettings();
     updateEnvelopeView();
     if (trackSettings(current.index).use) schedulePreview();
@@ -867,7 +1037,7 @@ for (const key of ENVELOPE_FIELDS) {
 $('envelopeOffButton').addEventListener('click', () => {
   const current = selectedTrack();
   if (!current) return;
-  Object.assign(trackSettings(current.index), ENVELOPE_DEFAULTS);
+  Object.assign(trackSettings(current.index), ENVELOPE_DEFAULTS, { envelopeEdited: true });
   saveSettings();
   fillTrackDetail();
   if (trackSettings(current.index).use) schedulePreview();
@@ -880,6 +1050,7 @@ $('envelopeCopyButton').addEventListener('click', () => {
   for (const track of song.tracks.filter(t => t.noteCount > 0)) {
     const target = trackSettings(track.index);
     for (const key of ENVELOPE_FIELDS) target[key] = source[key];
+    target.envelopeEdited = true;
   }
   saveSettings();
   renderTracks();
@@ -1244,6 +1415,7 @@ async function startRender(preview, auto = false) {
     chords: settings.chords,
     balanceChords: settings.chords && settings.balanceChords,
     holdLastFrame: settings.holdLastFrame,
+    maxSplitScreenHeight: Number(settings.maxSplitScreenHeight),
     badApplify: settings.badApplify,
     badAppleVideoPath: settings.badAppleVideoPath,
     previewLength: previewSeconds(),
@@ -1319,11 +1491,13 @@ function showStatus(status) {
   log.textContent = status.log.join('\n');
   if (atBottom) log.scrollTop = log.scrollHeight;
 
+  showProgress(status);
+
   const lines = status.log.filter(line => line.trim());
   const statusText = $('statusText');
   statusText.className = 'status-' + status.state;
   if (running) {
-    statusText.textContent = (status.mode === 'preview' ? 'Rendering preview… ' : 'Rendering full video… ') + (lines.at(-1) || '');
+    statusText.textContent = status.mode === 'preview' ? 'Rendering preview…' : 'Rendering full video…';
   } else if (status.state === 'failed') {
     statusText.textContent = lines.find(line => line.startsWith('Error:')) || lines.at(-1) || 'Failed';
     $('logDetails').open = true;
@@ -1335,6 +1509,31 @@ function showStatus(status) {
     shownVersion = status.version;
     showVideo(status);
   }
+}
+
+/** The progress bar above the log: shown while rendering, and after a failed or cancelled render. */
+let progressState = null;
+function showProgress(status) {
+  const box = $('progressBox');
+  const progress = status.progress;
+  const visible = progress != null && (status.state === 'running' || status.state === 'failed' || status.state === 'cancelled');
+  box.hidden = !visible;
+  // While rendering, the log is shown under the bar; it folds away again once the video is there.
+  if (status.state !== progressState) {
+    if (status.state === 'running') $('logDetails').open = true;
+    else if (status.state === 'done' && progressState === 'running') $('logDetails').open = false;
+    progressState = status.state;
+  }
+  if (!visible) return;
+
+  const percent = Math.floor(progress.fraction * 100);
+  box.className = status.state;
+  $('progressFill').style.width = (progress.fraction * 100).toFixed(1) + '%';
+  box.querySelector('[role=progressbar]').setAttribute('aria-valuenow', String(percent));
+  $('progressPercent').textContent = percent + ' %';
+  $('progressStage').textContent = status.state === 'failed' ? 'Failed: ' + progress.stage
+    : status.state === 'cancelled' ? 'Cancelled: ' + progress.stage
+    : progress.stage + '…';
 }
 
 function showVideo(status) {
@@ -1362,6 +1561,10 @@ for (const key of GLOBAL_FIELDS) {
     if (input.type === 'checkbox') settings[key] = input.checked;
     else if (input.type === 'number') settings[key] = input.value === '' ? (key === 'basePitch' ? 62 : 0) : Number(input.value);
     else settings[key] = input.value;
+    if (key === 'volumePresets' || key === 'envelopePresets') {
+      applyInstrumentPresets();
+      renderTracks();
+    }
     saveSettings();
     updateChordToggles();
     if (key === 'previewLength') $('previewButton').textContent = `Preview ${previewSeconds()} s`;
