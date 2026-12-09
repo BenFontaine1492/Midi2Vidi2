@@ -91,21 +91,40 @@ public static class RenderPipeline
         }
 
         // Segments = the highest-note line shown in the picture; Notes = every note (heard in chord mode).
+        // Drum hits (channel 10) have no pitch: they are played with the drum kit and get no picture of their own.
         var segmentsByTrack = new List<(int TrackIndex, List<Segment> Segments, List<NoteEvent> Notes)>();
+        var drumHits = new List<NoteEvent>();
         foreach (var trackIndex in trackIndices)
         {
             var extractedNotes = song.Extractor.ExtractNotes(trackIndex, settings.IncludeDrums);
+            var trackDrumHits = extractedNotes.Where(DrumMixer.IsDrum).ToList();
+            extractedNotes = extractedNotes.Where(note => !DrumMixer.IsDrum(note)).ToList();
 
             // Remove unwanted notes (matched on the original pitch, before transposing).
             var exclusions = settings.ExcludedNotes.Where(exclusion => exclusion.TrackIndex == trackIndex).ToList();
             if (exclusions.Count > 0)
             {
-                var countBefore = extractedNotes.Count;
+                var countBefore = extractedNotes.Count + trackDrumHits.Count;
                 extractedNotes = extractedNotes
                     .Where(note => !exclusions.Any(exclusion => exclusion.Matches(note.Pitch)))
                     .ToList();
-                Console.WriteLine($"Track {trackIndex}: removed {countBefore - extractedNotes.Count} note(s) "
+                trackDrumHits = trackDrumHits
+                    .Where(note => !exclusions.Any(exclusion => exclusion.Matches(note.Pitch)))
+                    .ToList();
+                Console.WriteLine($"Track {trackIndex}: removed {countBefore - extractedNotes.Count - trackDrumHits.Count} note(s) "
                     + $"({string.Join(", ", exclusions.Select(exclusion => exclusion.Text))}).");
+            }
+
+            if (trackDrumHits.Count > 0)
+            {
+                Console.WriteLine($"Track {trackIndex}: {trackDrumHits.Count} drum hit(s), played with the drum kit.");
+                drumHits.AddRange(trackDrumHits.Select(note =>
+                    note with { StartSeconds = note.StartSeconds * stretch, EndSeconds = note.EndSeconds * stretch }));
+                if (extractedNotes.Count == 0)
+                {
+                    // A pure drum track: heard, but not shown.
+                    continue;
+                }
             }
 
             var trackTranspose = settings.Transpose + settings.TrackTransposes.GetValueOrDefault(trackIndex, 0);
@@ -139,6 +158,38 @@ public static class RenderPipeline
             segmentsByTrack.Add((trackIndex, segments, stretchedNotes));
         }
 
+        // Hidden tracks are heard but not shown, like drums.
+        bool IsHidden(int trackIndex) => settings.HiddenTracks.Contains(trackIndex);
+        foreach (var track in segmentsByTrack.Where(track => IsHidden(track.TrackIndex)))
+        {
+            Console.WriteLine($"Track {track.TrackIndex}: sound only, no picture.");
+        }
+
+        if (segmentsByTrack.All(track => IsHidden(track.TrackIndex)))
+        {
+            throw new InvalidOperationException(
+                "No selected track has a picture (drum tracks and hidden tracks are only heard): "
+                + "select or show at least one other track.");
+        }
+
+        // When drums or hidden tracks go on after the last shown note, the shown tracks get a pause at the end
+        // so the video lasts as long as the sound.
+        var soundOnlyEnd = Math.Max(
+            drumHits.Count > 0 ? drumHits.Max(hit => hit.EndSeconds) : 0,
+            segmentsByTrack
+                .Where(track => IsHidden(track.TrackIndex) && track.Segments.Count > 0)
+                .Select(track => track.Segments[^1].EndSeconds)
+                .DefaultIfEmpty(0)
+                .Max());
+        foreach (var track in segmentsByTrack.Where(track => !IsHidden(track.TrackIndex)))
+        {
+            var trackEnd = track.Segments.Count > 0 ? track.Segments[^1].EndSeconds : 0;
+            if (soundOnlyEnd > trackEnd)
+            {
+                track.Segments.Add(new Segment(null, trackEnd, soundOnlyEnd));
+            }
+        }
+
         if (settings.PreviewStartSeconds is double requestedStart)
         {
             var songLength = segmentsByTrack.Max(track => track.Segments.Count > 0 ? track.Segments[^1].EndSeconds : 0);
@@ -157,7 +208,11 @@ public static class RenderPipeline
                     ClipToWindow(track.Segments, previewStart, previewEnd),
                     ClipNotesToWindow(track.Notes, previewStart, previewEnd)))
                 .ToList();
+            drumHits = ClipNotesToWindow(drumHits, previewStart, previewEnd);
         }
+
+        var shownTracks = segmentsByTrack.Where(track => !IsHidden(track.TrackIndex)).ToList();
+        var hiddenTracks = segmentsByTrack.Where(track => IsHidden(track.TrackIndex)).ToList();
 
         cancellationToken.ThrowIfCancellationRequested();
         await FFmpeg.EnsureInstalledAsync();
@@ -186,6 +241,18 @@ public static class RenderPipeline
                 : Path.ChangeExtension(DefaultOutputName(midiPath, trackIndices), null) + "_preview.mp4");
 
         var cacheRoot = Path.Combine(projectDirectory, ".cache");
+
+        // BadApplify works on the finished video: render to a temporary file first, then apply the silhouette.
+        // The silhouette video is checked now, so a wrong path fails before the long render.
+        string? badAppleVideoPath = null;
+        var renderedPath = outputPath;
+        if (settings.BadApplify)
+        {
+            badAppleVideoPath = ResolveBadAppleVideo(settings.BadAppleVideoPath, projectDirectory);
+            renderedPath = Path.Combine(cacheRoot, $"badapple_{Guid.NewGuid():N}.mp4");
+            Console.WriteLine($"BadApplify: colors are inverted where {settings.BadAppleVideoPath} is black.");
+        }
+
         var renderer = new VideoRenderer(videoPath, videoInfo, sampleLibrary, cacheRoot, settings.HoldLastFrame);
         if (settings.HoldLastFrame)
         {
@@ -215,16 +282,38 @@ public static class RenderPipeline
             ? new NoteAudioMixer(videoPath, videoInfo, sampleLibrary, renderer.CacheDirectory)
             : null;
 
+        // Chord mode plays every note; otherwise the sound follows the notes shown in the picture.
+        List<NoteEvent> HeardNotes(int trackIndex, List<Segment> segments, List<NoteEvent> notes) => useChords
+            ? notes
+            : segments
+                .Where(segment => segment.Pitch is not null)
+                .Select(segment => new NoteEvent(segment.Pitch!.Value, segment.StartSeconds, segment.EndSeconds, trackIndex, 0))
+                .ToList();
+
+        if (hiddenTracks.Count > 0 && !videoInfo.HasAudio)
+        {
+            Console.WriteLine("Note: the recording has no audio, so the hidden tracks are silent.");
+            hiddenTracks.Clear();
+        }
+
+        // Drums and hidden tracks are sound-only layers: the shown tracks are first rendered to a temporary file
+        // and the layers are mixed under it afterwards.
+        var hasSoundLayers = drumHits.Count > 0 || hiddenTracks.Count > 0;
+        var withoutLayersPath = hasSoundLayers
+            ? Path.Combine(cacheRoot, $"nolayers_{Guid.NewGuid():N}.mp4")
+            : renderedPath;
+
         // One track renders straight to the output; several tracks render to temporary files that are then tiled and mixed.
         var trackVideoPaths = new List<string>();
+        var layerPaths = new List<string>();
         try
         {
-            foreach (var (trackIndex, segments, notes) in segmentsByTrack)
+            foreach (var (trackIndex, segments, notes) in shownTracks)
             {
-                var trackOutputPath = segmentsByTrack.Count == 1
-                    ? outputPath
+                var trackOutputPath = shownTracks.Count == 1
+                    ? withoutLayersPath
                     : Path.Combine(cacheRoot, $"track{trackIndex}_{Guid.NewGuid():N}.mp4");
-                if (segmentsByTrack.Count > 1)
+                if (shownTracks.Count > 1)
                 {
                     trackVideoPaths.Add(trackOutputPath);
                     Console.WriteLine($"--- Track {trackIndex} ---");
@@ -237,14 +326,6 @@ public static class RenderPipeline
                 }
                 else
                 {
-                    // Chord mode plays every note; otherwise the sound follows the notes shown in the picture.
-                    var heardNotes = useChords
-                        ? notes
-                        : segments
-                            .Where(segment => segment.Pitch is not null)
-                            .Select(segment => new NoteEvent(segment.Pitch!.Value, segment.StartSeconds, segment.EndSeconds, trackIndex, 0))
-                            .ToList();
-
                     // Render the picture as usual, then replace its sound with the mix of all notes.
                     var pictureOnlyPath = Path.Combine(cacheRoot, $"picture{trackIndex}_{Guid.NewGuid():N}.mp4");
                     var mixPath = Path.ChangeExtension(pictureOnlyPath, ".f32");
@@ -252,8 +333,8 @@ public static class RenderPipeline
                     {
                         await renderer.RenderAsync(segments, pictureOnlyPath, cancellationToken);
                         await audioMixer.MixAsync(
-                            heardNotes, segments[^1].EndSeconds, useChords && settings.BalanceChordVolume, envelope,
-                            mixPath, cancellationToken);
+                            HeardNotes(trackIndex, segments, notes), segments[^1].EndSeconds,
+                            useChords && settings.BalanceChordVolume, envelope, mixPath, cancellationToken);
                         await NoteAudioMixer.MuxAsync(pictureOnlyPath, mixPath, trackOutputPath, cancellationToken);
                     }
                     finally
@@ -277,18 +358,72 @@ public static class RenderPipeline
             if (trackVideoPaths.Count > 1)
             {
                 Console.WriteLine($"Combining {trackVideoPaths.Count} tracks into a split-screen video...");
-                var volumes = segmentsByTrack
+                var volumes = shownTracks
                     .Select(track => settings.TrackVolumes.GetValueOrDefault(track.TrackIndex, 1.0))
                     .ToList();
                 await VideoCombiner.CombineAsync(
-                    trackVideoPaths, volumes, renderer.OutputWidth, renderer.OutputHeight, outputPath, cancellationToken);
+                    trackVideoPaths, volumes, renderer.OutputWidth, renderer.OutputHeight, withoutLayersPath, cancellationToken);
+            }
+
+            if (hasSoundLayers)
+            {
+                var videoLength = (await FFmpeg.ProbeAsync(withoutLayersPath, cancellationToken)).DurationSeconds;
+                var layers = new List<(string RawPath, double Volume)>();
+
+                foreach (var (trackIndex, segments, notes) in hiddenTracks)
+                {
+                    Console.WriteLine($"--- Track {trackIndex} (sound only) ---");
+                    var layerPath = Path.Combine(cacheRoot, $"layer{trackIndex}_{Guid.NewGuid():N}.f32");
+                    layerPaths.Add(layerPath);
+                    audioMixer ??= new NoteAudioMixer(videoPath, videoInfo, sampleLibrary, renderer.CacheDirectory);
+                    await audioMixer.MixAsync(
+                        HeardNotes(trackIndex, segments, notes), videoLength, useChords && settings.BalanceChordVolume,
+                        envelopes[trackIndex], layerPath, cancellationToken);
+                    layers.Add((layerPath, settings.TrackVolumes.GetValueOrDefault(trackIndex, 1.0)));
+                }
+
+                if (drumHits.Count > 0)
+                {
+                    Console.WriteLine("--- Drums ---");
+                    var drumsPath = Path.Combine(cacheRoot, $"drums_{Guid.NewGuid():N}.f32");
+                    layerPaths.Add(drumsPath);
+                    // The drum mixer applies the track volumes itself, per hit.
+                    await new DrumMixer(projectDirectory, cacheRoot).MixAsync(
+                        drumHits, settings.TrackVolumes, videoLength, drumsPath, cancellationToken);
+                    layers.Add((drumsPath, 1.0));
+                }
+
+                // With several shown tracks their volumes are already applied by the split-screen mix.
+                var shownVolume = shownTracks.Count == 1
+                    ? settings.TrackVolumes.GetValueOrDefault(shownTracks[0].TrackIndex, 1.0)
+                    : 1.0;
+                Console.WriteLine("Mixing the sound-only layers into the video...");
+                await AudioOverlay.AddAsync(withoutLayersPath, shownVolume, layers, renderedPath, cancellationToken);
+            }
+
+            if (badAppleVideoPath is not null)
+            {
+                Console.WriteLine("BadApplifying...");
+                // The silhouette runs along the song, so a preview starts it at the preview's position in the song.
+                var songTime = Math.Max(0, settings.PreviewStartSeconds ?? 0);
+                await BadApplifier.ApplyAsync(renderedPath, badAppleVideoPath, outputPath, songTime, cancellationToken);
             }
         }
         finally
         {
-            foreach (var path in trackVideoPaths)
+            foreach (var path in trackVideoPaths.Concat(layerPaths))
             {
                 FFmpeg.TryDelete(path);
+            }
+
+            if (withoutLayersPath != renderedPath)
+            {
+                FFmpeg.TryDelete(withoutLayersPath);
+            }
+
+            if (renderedPath != outputPath)
+            {
+                FFmpeg.TryDelete(renderedPath);
             }
         }
 
@@ -310,6 +445,20 @@ public static class RenderPipeline
             {
                 yield return inner.Message;
             }
+        }
+    }
+
+    private static string ResolveBadAppleVideo(string path, string projectDirectory)
+    {
+        try
+        {
+            return ProjectPaths.ResolveInputPath(path, projectDirectory);
+        }
+        catch (FileNotFoundException)
+        {
+            throw new FileNotFoundException(
+                $"BadApplify needs a black-and-white silhouette video, but '{path}' was not found. "
+                + "It is not included: put one there (e.g. the \"Bad Apple!!\" shadow-art video) or choose another file.");
         }
     }
 

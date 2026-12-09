@@ -8,6 +8,7 @@ This application uses:
 - FFmpeg by the FFmpeg developers https://github.com/FFmpeg/FFmpeg (installed separately, see Prerequisites), in the Windows build by Gyan Doshi https://github.com/GyanD/codexffmpeg (`winget install Gyan.FFmpeg`)
 - .NET by Microsoft and the .NET Foundation https://github.com/dotnet/runtime
 - ASP.NET Core by Microsoft and the .NET Foundation https://github.com/dotnet/aspnetcore (the local web server for the GUI, part of the .NET SDK)
+- the bad-apple-generator by belguawhale https://github.com/belguawhale/bad-apple-generator, from which we have shamelessy stolen the code for BadApplify
 
 ## Prerequisites
 Install these once, then open a **new** terminal so they are on PATH:
@@ -40,11 +41,12 @@ A MIDI file usually has several tracks (melody, bass, drums, …). Tick **Use** 
 - **One track** gives a full-screen video.
 - **Several tracks** give a split-screen video (side by side, or a grid) with all tracks mixed together.
 
-To find the right track, look at its name (e.g. "Lead Guitar" or "Melody") and its note **Range**; melodies usually sit higher than bass parts. Tracks with no notes (tempo and settings tracks) are only counted below the table. Drum tracks have no pitch and are ignored unless **Include drums** is on.
+To find the right track, look at its name (e.g. "Lead Guitar" or "Melody") and its note **Range**; melodies usually sit higher than bass parts. Tracks with no notes (tempo and settings tracks) are only counted below the table. Drum tracks are ignored unless **Include drums** is on; then they are played with the built-in drum kit (see below).
 
 Per track you can set:
 - **Transpose**: extra semitones for this track, on top of "Transpose all tracks".
 - **Volume**: loudness in the mix of several tracks (1 = unchanged, 0.6 = 40% quieter).
+- **Sound only**: the track can be heard but gets no picture, so it takes no tile in the split screen. At least one used track must still be shown. Needs a recording with sound.
 - **Exclude notes**: notes to leave out, e.g. `G3, F#2` or `Bb`. A name without octave (`G`) removes that note in every octave.
 - **Envelope**: shows the track's ADSR envelope. **Click a track row** to edit it (see below).
 
@@ -55,10 +57,15 @@ The settings area has three tabs.
 - **Transpose all tracks**: shifts every note before it is matched to the recording (12 = one octave up). Use it when the song is lower or higher than your instrument.
 - **Sample offset**: starts each recorded note a little later, e.g. to skip the noise of the pick.
 - **Tempo change**: plays the song faster or slower (in BPM; the whole song is stretched).
-- **Include drums**: also use notes on the drum channel.
+- **Include drums**: play the notes on the drum channel (10) with the drum kit in `assets/drums`. Drums are only heard, they get no picture, so select at least one other track as well. The track's volume (and the velocity of each hit) sets how loud they are. A closed hi-hat cuts off a ringing open hi-hat. You can replace any file in `assets/drums` with your own sample of the same name.
 - **Play chords**: every note of a chord can be heard, while the picture still shows the highest note. **Balance chord volume** makes notes played together quieter, so chords are about as loud as single notes.
 - **Output file**: the name of the full video in `output/` (by default the name of the MIDI file).
 - **Reset settings for this file** goes back to the defaults (the instrument recording is kept).
+
+**Video settings**
+- **Keep picture during pauses**: pauses between notes keep showing the last picture instead of a black screen, so short pauses do not flicker.
+- **BadApplify**: lays a black-and-white silhouette video, like the "Bad Apple!!" shadow-art video, over your video. Wherever the silhouette is black, the colors of your video are inverted; where it is white, your video stays as it is. The sound is not changed.
+  - **Silhouette video**: the black-and-white video to use (default `assets/badapple.mp4`). **It is not included**: click **Upload…** to add your own (it is copied into `recordings/`). It is stretched to the size of your video and starts over if it is shorter than the song. A preview shows the same part of it as the full video at that time.
 
 **Envelope (ADSR)**
 
@@ -127,15 +134,17 @@ A `Makefile` wraps these commands as well (`make render MIDI=... TRACK=1`, `make
 | `--track <number>[,<number>...]` | first track with notes | Which track(s) to show. Several tracks become one split-screen video with mixed audio |
 | `--out <file>` | `output/<midi name>.mp4` | Where to save the video (or the timestamps, with `--detect-timestamps`) |
 | `--volume <track>=<factor>[,...]` | `1` for every track | Volume of each track in a multi-track mix, e.g. `2=0.6,3=0.6` |
+| `--hide <track>[,...]` | | Tracks (also given with `--track`) that are heard but get no picture |
 | `--exclude-notes <track>=<note>[,...]` | | Remove notes from a track, e.g. `0=G3` (only G3) or `0=G` (every G). Matched before transposing |
 | `--transpose <semitones>` | `0` | Shift all notes before matching them to the recording (`12` = one octave up) |
 | `--track-transpose <track>=<semitones>[,...]` | | Extra shift for single tracks, added on top of `--transpose` |
 | `--sample-offset <seconds>` | `0` | Start every recorded clip later (positive) or earlier (negative) |
 | `--bpm-offset <bpm>` | `0` | Change the tempo, e.g. `-20` = 20 BPM slower |
-| `--include-drums` | off | Also use notes on the drum channel (10) |
+| `--include-drums` | off | Play the drum channel (10) with the drum kit in `assets/drums` (sound only, no picture) |
 | `--chords` | off | Hear every note of a chord. The picture still shows the highest note |
 | `--balance-chords` | off | With `--chords`: notes sounding together get quieter, so chords are about as loud as single notes |
 | `--hold-frame` | off | Pauses between notes keep showing the last picture instead of a black screen, so short pauses do not flicker. The sound is unchanged |
+| `--bad-apple [<file>]` | off (`assets/badapple.mp4`) | Invert the colors wherever the black-and-white silhouette video `<file>` is black (e.g. the "Bad Apple!!" video, not included). In the `Makefile`: `BAD_APPLE=1 BAD_APPLE_VIDEO=<file>` |
 | `--adsr <a>,<d>,<s>,<r>` | `0,0,1,0` (off) | Note envelope: attack, decay and release in seconds, sustain level 0..1, e.g. `0.01,0.1,0.8,0.3` |
 | `--track-adsr <track>=<a>,<d>,<s>,<r>` | | Envelope for one track, overrides `--adsr`. Repeat for several tracks |
 | `--preview-start <seconds>` | | Render only a preview, starting there (written to `output/<name>_preview.mp4`) |
@@ -160,5 +169,6 @@ A `Makefile` wraps these commands as well (`make render MIDI=... TRACK=1`, `make
 4. Each distinct note/length clip is cut once with FFmpeg (in parallel) and stored in `.cache/`. Then all clips are joined, aligned to video frames.
 5. In chord mode, or when an envelope is set, the sound is built separately: the audio of each recorded note is extracted once (cached), every note is mixed at its own start time with its attack/decay/sustain/release shape (the release keeps playing the recording after the note ends, overlapping the next notes), and the mix replaces the sound of the video.
 6. Several tracks are tiled into a split-screen video and their sound is mixed.
+7. With BadApplify, the silhouette video is turned into a black/white mask (brightness below 50% = black) and the colors of the finished video are inverted where the mask is black.
 
 Detecting timestamps finds note starts from sudden changes in the sound (spectral flux), measures each note's pitch (YIN), and uses the expected rising semitone steps to correct octave mistakes, drop repeated notes and look again where a note is missing.

@@ -1,7 +1,7 @@
 namespace Midi2Vidi.Midi;
 
-/// <summary>A single played note with absolute start and end times in seconds.</summary>
-public sealed record NoteEvent(int Pitch, double StartSeconds, double EndSeconds, int TrackIndex, int Channel);
+/// <summary>A single played note with absolute start and end times in seconds and its MIDI velocity (1..127).</summary>
+public sealed record NoteEvent(int Pitch, double StartSeconds, double EndSeconds, int TrackIndex, int Channel, int Velocity = 100);
 
 /// <summary>Overview of one MIDI track, used to help choose which track to render.</summary>
 public sealed record TrackSummary(

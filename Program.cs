@@ -8,12 +8,15 @@ using Midi2Vidi.Video;
 //   dotnet run -- [--midi <file.mid>] [--track <index>[,<index>...]] [--video <notes.mp4>] [--timestamps <notesTimestamps.txt>]
 //                 [--base-pitch <midi number of first recorded note>] [--out <output.mp4>] [--include-drums] [--list-tracks]
 //                 [--volume <track>=<factor>[,...], e.g. 2=0.6,3=0.6]
+//                 [--hide <track>[,...]]        selected tracks that are heard but get no picture
 //                 [--exclude-notes <track>=<note>[,...], e.g. 0=G3 or 0=G for every octave]
 //                 [--transpose <semitones, e.g. 12>] [--track-transpose <track>=<semitones>[,...], added on top] [--bpm-offset <bpm, e.g. -20>] [--sample-offset <seconds, e.g. 0.04>]
 //                 [--preview-start <seconds>]   render only 15 seconds starting there
 //                 [--chords]                    hear every note of a chord (the picture shows the highest note)
 //                 [--balance-chords]            with --chords: notes sounding together are made quieter
 //                 [--hold-frame]                pauses keep the last picture instead of turning black (no flicker)
+//                 [--bad-apple [<silhouette.mp4>]]  easter egg: invert the colors where the silhouette video is black
+//                                               (default assets/badapple.mp4; not included, supply your own)
 //                 [--adsr <attack>,<decay>,<sustain>,<release>]  note envelope, e.g. 0.01,0.1,0.8,0.3
 //                                               (seconds, sustain level 0..1, seconds; the release lets notes ring on)
 //                 [--track-adsr <track>=<attack>,<decay>,<sustain>,<release>]  envelope for one track (repeatable)
@@ -155,6 +158,14 @@ internal sealed class CommandLineOptions
                     }
 
                     break;
+                case "--hide":
+                    // "1,3": tracks 1 and 3 are heard but get no picture. They must also be selected with --track.
+                    foreach (var value in NextValue().Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                    {
+                        settings.HiddenTracks.Add(int.Parse(value, CultureInfo.InvariantCulture));
+                    }
+
+                    break;
                 case "--transpose": settings.Transpose = int.Parse(NextValue(), CultureInfo.InvariantCulture); break;
                 case "--bpm-offset": settings.BpmOffset = double.Parse(NextValue(), CultureInfo.InvariantCulture); break;
                 case "--sample-offset": settings.SampleOffsetSeconds = double.Parse(NextValue(), CultureInfo.InvariantCulture); break;
@@ -163,6 +174,15 @@ internal sealed class CommandLineOptions
                 case "--chords": settings.ChordMode = true; break;
                 case "--balance-chords": settings.BalanceChordVolume = true; break;
                 case "--hold-frame": settings.HoldLastFrame = true; break;
+                case "--bad-apple":
+                    // The video is optional: "--bad-apple" alone uses the default path.
+                    settings.BadApplify = true;
+                    if (argumentIndex + 1 < arguments.Length && !arguments[argumentIndex + 1].StartsWith("--", StringComparison.Ordinal))
+                    {
+                        settings.BadAppleVideoPath = NextValue();
+                    }
+
+                    break;
                 case "--adsr": settings.Envelope = AdsrEnvelope.Parse(NextValue()); break;
                 case "--track-adsr":
                     // "1=0.01,0.1,0.8,0.3": envelope for track 1 only. Repeat the option for more tracks.

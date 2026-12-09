@@ -26,6 +26,9 @@ public sealed class RenderSettings
     /// <summary>Volume factor per track index for the mix of several tracks (missing = 1.0).</summary>
     public Dictionary<int, double> TrackVolumes { get; } = new();
 
+    /// <summary>Tracks that are heard but get no picture (no tile in the split screen).</summary>
+    public HashSet<int> HiddenTracks { get; } = new();
+
     /// <summary>Semitones added to every MIDI note before it is matched to a recording (12 = one octave up).</summary>
     public int Transpose { get; set; }
 
@@ -50,6 +53,15 @@ public sealed class RenderSettings
     /// Avoids flickering when notes are separated by very short pauses. The sound is not changed.
     /// </summary>
     public bool HoldLastFrame { get; set; }
+
+    /// <summary>
+    /// Easter egg: invert the colors of the finished video wherever <see cref="BadAppleVideoPath"/> is black
+    /// (a black-and-white silhouette video such as "Bad Apple!!"). The sound is not changed.
+    /// </summary>
+    public bool BadApplify { get; set; }
+
+    /// <summary>The silhouette video for <see cref="BadApplify"/>. It is not included and must be supplied by the user.</summary>
+    public string BadAppleVideoPath { get; set; } = "assets/badapple.mp4";
 
     /// <summary>
     /// Attack/decay/sustain/release of every note, for tracks without their own entry in <see cref="TrackEnvelopes"/>.

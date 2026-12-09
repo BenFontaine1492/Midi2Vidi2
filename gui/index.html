@@ -129,9 +129,10 @@
       </div>
       <p id="hiddenTracksHint" class="help" hidden></p>
       <p class="help">
-        Click a track to change its volume, transposition, excluded notes and envelope.
-        Several tracks become a split-screen video; volume only matters then.
-        Drum tracks have no pitch and are ignored unless "Include drums" is on.
+        Click a track to change its volume, transposition, excluded notes and envelope, or to make it "Sound only".
+        Several shown tracks become a split-screen video. Volume matters when more than one track is heard.
+        Drum tracks are ignored unless "Include drums" is on. Then they are played with a built-in drum kit:
+        they can be heard but get no picture, so select at least one other track too.
       </p>
     </section>
 
@@ -144,10 +145,27 @@
         <div class="grid">
           <label for="holdLastFrame">Keep picture during pauses</label>
           <span><input id="holdLastFrame" type="checkbox"><span class="info" tabindex="0" title="Between two notes, keep showing the last picture until the next note starts, instead of a black screen. Stops flickering when notes have very short pauses. The sound is not changed.">i</span></span>
+
+          <label for="badApplify">BadApplify</label>
+          <span><input id="badApplify" type="checkbox"><span class="info" tabindex="0" title="Easter egg: lays a black-and-white silhouette video (like &quot;Bad Apple!!&quot;) over the video and inverts the colors wherever the silhouette is black. The sound is not changed.">i</span></span>
+
+          <label for="badAppleVideoPath">Silhouette video</label>
+          <span>
+            <input id="badAppleVideoPath" list="videoList" style="width: 200px">
+            <button id="badAppleUploadButton">Upload…</button>
+            <input id="badAppleUploadInput" type="file" accept="video/*,.mkv" hidden>
+            <span class="info" tabindex="0" title="A black-and-white video, e.g. the &quot;Bad Apple!!&quot; shadow-art video. It is not included: upload your own. It is stretched to the size of the video and loops if it is shorter than the song.">i</span>
+          </span>
         </div>
+        <span id="badAppleStatus" class="hint"></span>
         <p class="help">
-          Without this, every pause in the song shows a black screen. When notes are separated by very short pauses,
-          that makes the video flicker.
+          Without "Keep picture during pauses", every pause in the song shows a black screen. When notes are separated
+          by very short pauses, that makes the video flicker.
+        </p>
+        <p class="help">
+          BadApplify needs a black-and-white video that you supply yourself (it is not included). Where it is black,
+          the colors of the song's video are inverted; where it is white, the video stays as it is. It runs along the
+          song from the start, so a preview shows the same part as the full video.
         </p>
       </div>
       <div id="songTab">
@@ -171,7 +189,7 @@
           <span><input id="balanceChords" type="checkbox"><span class="info" tabindex="0" title="Notes played together get quieter, so chords are about as loud as single notes. Only with &quot;Play chords&quot;.">i</span></span>
 
           <label for="includeDrums">Include drums</label>
-          <span><input id="includeDrums" type="checkbox"><span class="info" tabindex="0" title="Notes on MIDI channel 10">i</span></span>
+          <span><input id="includeDrums" type="checkbox"><span class="info" tabindex="0" title="Play the notes on MIDI channel 10 with a built-in drum kit (assets/drums). Drums are mixed into the sound and have no picture of their own; the track volume sets how loud they are.">i</span></span>
 
           <label for="outputName">Output file</label>
           <span>output/<input id="outputName" placeholder="name of the MIDI file" style="width: 200px">.mp4</span>
@@ -216,6 +234,9 @@
       <div class="grid">
         <label for="trackVolume">Volume</label>
         <span><input id="trackVolume" type="number" step="0.1" min="0"><span class="info" tabindex="0" title="Volume in the mix of several tracks (1 = unchanged, 0.6 = 40% quieter)">i</span></span>
+
+        <label for="trackHidePicture">Sound only</label>
+        <span><input id="trackHidePicture" type="checkbox"><span class="info" tabindex="0" title="The track can be heard but gets no picture (no tile in the split screen). At least one used track must still be shown.">i</span></span>
 
         <label for="trackTranspose">Transpose</label>
         <span><input id="trackTranspose" type="number" step="1"> semitones<span class="info" tabindex="0" title="Extra semitones for this track, added to &quot;Transpose all tracks&quot;">i</span></span>
@@ -318,14 +339,14 @@
 const AUTO_PREVIEW_DELAY_MS = 600;
 const DEFAULTS = {
   transpose: 12, sampleOffset: 0.06, bpmOffset: 0, includeDrums: false, chords: false, balanceChords: false,
-  holdLastFrame: false, outputName: '',
+  holdLastFrame: false, badApplify: false, badAppleVideoPath: 'assets/badapple.mp4', outputName: '',
   videoPath: 'assets/notes.mp4', timestampsPath: 'assets/notesTimestamps.txt', basePitch: 62, previewStart: 0,
   previewLength: 10, selectedTrack: null,
 };
 const ENVELOPE_DEFAULTS = { attack: 0, decay: 0, sustain: 100, release: 0 }; // ms, ms, %, ms (per track)
-const TRACK_DEFAULTS = { use: false, transpose: 0, volume: 1, exclude: '', ...ENVELOPE_DEFAULTS };
+const TRACK_DEFAULTS = { use: false, transpose: 0, volume: 1, exclude: '', hidePicture: false, ...ENVELOPE_DEFAULTS };
 const ENVELOPE_FIELDS = Object.keys(ENVELOPE_DEFAULTS);
-const GLOBAL_FIELDS = ['transpose', 'sampleOffset', 'bpmOffset', 'includeDrums', 'chords', 'balanceChords', 'holdLastFrame', 'outputName', 'videoPath', 'timestampsPath', 'basePitch', 'previewLength'];
+const GLOBAL_FIELDS = ['transpose', 'sampleOffset', 'bpmOffset', 'includeDrums', 'chords', 'balanceChords', 'holdLastFrame', 'badApplify', 'badAppleVideoPath', 'outputName', 'videoPath', 'timestampsPath', 'basePitch', 'previewLength'];
 /** Fields that do not change how the preview sounds or looks. */
 const NO_PREVIEW_FIELDS = ['outputName'];
 /** Inputs of the opened track -> key in its track settings. */
@@ -389,7 +410,7 @@ const isExcluded = (pitch, exclusions) =>
 const storageKey = path => 'midi2vidi:' + path;
 
 /** The instrument recording is the same for every MIDI file, so it is stored once instead of per file. */
-const RECORDING_FIELDS = ['videoPath', 'timestampsPath', 'basePitch'];
+const RECORDING_FIELDS = ['videoPath', 'timestampsPath', 'basePitch', 'badAppleVideoPath'];
 const RECORDING_KEY = 'midi2vidi:recording';
 
 function loadRecordingSettings() {
@@ -497,6 +518,7 @@ function fillGlobalFields() {
 /** Short text for the "Changes" column, e.g. "vol 0.6 · +12 st · envelope". */
 function trackSummary(s) {
   const parts = [];
+  if (s.hidePicture) parts.push('sound only');
   if (Number(s.volume) !== 1) parts.push(`vol ${s.volume}`);
   if (Number(s.transpose)) parts.push(`${s.transpose > 0 ? '+' : ''}${s.transpose} st`);
   if ((s.exclude || '').trim()) {
@@ -607,10 +629,21 @@ function fillTrackDetail() {
   if (!current) return;
   const s = trackSettings(current.index);
   for (const [id, key] of Object.entries(TRACK_INPUTS)) $(id).value = s[key];
+  $('trackHidePicture').checked = !!s.hidePicture;
   $('trackExclude').classList.toggle('invalid', parseExclusions(s.exclude) === null);
   for (const key of ENVELOPE_FIELDS) $(key).value = s[key];
   updateEnvelopeView();
 }
+
+$('trackHidePicture').addEventListener('input', () => {
+  const current = selectedTrack();
+  if (!current) return;
+  const s = trackSettings(current.index);
+  s.hidePicture = $('trackHidePicture').checked;
+  saveSettings();
+  updateRowSummary(current.index);
+  if (s.use) schedulePreview();
+});
 
 for (const [id, key] of Object.entries(TRACK_INPUTS)) {
   $(id).addEventListener('input', () => {
@@ -1107,6 +1140,31 @@ $('videoUploadInput').addEventListener('change', async () => {
   }
 });
 
+$('badAppleUploadButton').addEventListener('click', () => $('badAppleUploadInput').click());
+$('badAppleUploadInput').addEventListener('change', async () => {
+  const file = $('badAppleUploadInput').files[0];
+  $('badAppleUploadInput').value = '';
+  if (!file) return;
+  const status = $('badAppleStatus');
+  $('badAppleUploadButton').disabled = true;
+  try {
+    const result = await uploadWithProgress(`/api/upload-video?name=${encodeURIComponent(file.name)}`, file,
+      fraction => { status.textContent = `Uploading ${file.name}… ${Math.round(fraction * 100)} %`; });
+    status.textContent = `Uploaded to ${result.path} (${result.durationSeconds.toFixed(1)} s)`;
+    settings.badAppleVideoPath = result.path;
+    settings.badApplify = true;
+    saveSettings();
+    fillGlobalFields();
+    updateChordToggles();
+    loadVideoList();
+    schedulePreview();
+  } catch (error) {
+    status.textContent = error.message;
+  } finally {
+    $('badAppleUploadButton').disabled = false;
+  }
+});
+
 // ---------- auto preview ----------
 
 /** Renders a new preview shortly after the last change; a running preview is cancelled and started again. */
@@ -1146,6 +1204,10 @@ async function startRender(preview, auto = false) {
   };
   const tracks = usedTracks();
   if (!song || tracks.length === 0) { complain('Select at least one track.'); return; }
+  if (tracks.every(track => trackSettings(track.index).hidePicture)) {
+    complain('Every used track is set to "Sound only": show at least one track.');
+    return;
+  }
   for (const track of tracks) {
     if (parseExclusions(trackSettings(track.index).exclude) === null) {
       complain(`Track ${track.index}: unknown note in "Exclude notes". Use names like G3, F#2 or Bb.`);
@@ -1166,6 +1228,8 @@ async function startRender(preview, auto = false) {
     chords: settings.chords,
     balanceChords: settings.chords && settings.balanceChords,
     holdLastFrame: settings.holdLastFrame,
+    badApplify: settings.badApplify,
+    badAppleVideoPath: settings.badAppleVideoPath,
     previewLength: previewSeconds(),
     outputName: settings.outputName,
     videoPath: settings.videoPath,
@@ -1176,6 +1240,7 @@ async function startRender(preview, auto = false) {
       return {
         index: track.index, transpose: Math.round(s.transpose), volume: s.volume, exclude: s.exclude,
         attack: s.attack / 1000, decay: s.decay / 1000, sustain: s.sustain / 100, release: s.release / 1000,
+        hidePicture: !!s.hidePicture,
       };
     }),
   };
@@ -1290,9 +1355,10 @@ for (const key of GLOBAL_FIELDS) {
   });
 }
 
-/** "Balance chord volume" only matters while chords are played. */
+/** "Balance chord volume" only matters while chords are played; the silhouette video only with BadApplify. */
 function updateChordToggles() {
   $('balanceChords').disabled = !settings.chords;
+  $('badAppleVideoPath').disabled = !settings.badApplify;
 }
 
 $('previewStart').addEventListener('change', event => {

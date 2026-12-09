@@ -21,6 +21,8 @@ TIMESTAMPS    ?=
 CHORDS        ?=
 BALANCE_CHORDS ?=
 HOLD_FRAME    ?=
+BAD_APPLE     ?=
+BAD_APPLE_VIDEO ?=
 ADSR          ?=
 
 # Only options with a value are passed on.
@@ -38,7 +40,9 @@ ARGS = $(if $(MIDI),--midi $(MIDI)) \
        $(if $(TIMESTAMPS),--timestamps $(TIMESTAMPS)) \
        $(if $(CHORDS),--chords) \
        $(if $(BALANCE_CHORDS),--balance-chords) \
-       $(if $(HOLD_FRAME),--hold-frame)        $(if $(ADSR),--adsr $(ADSR))
+       $(if $(HOLD_FRAME),--hold-frame) \
+       $(if $(BAD_APPLE),--bad-apple $(BAD_APPLE_VIDEO)) \
+       $(if $(ADSR),--adsr $(ADSR))
 
 .PHONY: help startup build list-tracks render detect clean-cache clean
 

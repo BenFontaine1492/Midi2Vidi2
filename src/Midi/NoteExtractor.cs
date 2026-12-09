@@ -46,7 +46,7 @@ public sealed class NoteExtractor
         var notes = new List<NoteEvent>();
 
         // Queue of start ticks per (channel, pitch): handles retriggered / overlapping identical notes in FIFO order.
-        var openNotes = new Dictionary<(int Channel, int Pitch), Queue<int>>();
+        var openNotes = new Dictionary<(int Channel, int Pitch), Queue<(int Tick, int Velocity)>>();
         var lastTick = 0;
 
         // OrderBy is stable, so events at the same tick keep their file order.
@@ -71,11 +71,11 @@ public sealed class NoteExtractor
             {
                 if (!openNotes.TryGetValue(key, out var pendingStartTicks))
                 {
-                    pendingStartTicks = new Queue<int>();
+                    pendingStartTicks = new Queue<(int Tick, int Velocity)>();
                     openNotes[key] = pendingStartTicks;
                 }
 
-                pendingStartTicks.Enqueue(midiEvent.Time);
+                pendingStartTicks.Enqueue((midiEvent.Time, midiEvent.Velocity));
             }
             else if (openNotes.TryGetValue(key, out var pendingStartTicks) && pendingStartTicks.Count > 0)
             {
@@ -98,18 +98,20 @@ public sealed class NoteExtractor
             .ToList();
     }
 
-    private void AddNote(List<NoteEvent> notes, int trackIndex, (int Channel, int Pitch) key, int startTick, int endTick)
+    private void AddNote(
+        List<NoteEvent> notes, int trackIndex, (int Channel, int Pitch) key, (int Tick, int Velocity) start, int endTick)
     {
-        if (endTick <= startTick)
+        if (endTick <= start.Tick)
         {
             return;
         }
 
         notes.Add(new NoteEvent(
             key.Pitch,
-            tempoMap.TicksToSeconds(startTick),
+            tempoMap.TicksToSeconds(start.Tick),
             tempoMap.TicksToSeconds(endTick),
             trackIndex,
-            key.Channel));
+            key.Channel,
+            start.Velocity));
     }
 }

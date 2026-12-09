@@ -415,7 +415,8 @@ public sealed record TrackRequest(
     double Attack = 0,
     double Decay = 0,
     double Sustain = 1,
-    double Release = 0);
+    double Release = 0,
+    bool HidePicture = false);
 
 /// <summary>A render started from the GUI: either a 15 second preview or the full video.</summary>
 public sealed record RenderRequest(
@@ -434,7 +435,9 @@ public sealed record RenderRequest(
     bool Chords = false,
     bool BalanceChords = false,
     double PreviewLength = 10,
-    bool HoldLastFrame = false)
+    bool HoldLastFrame = false,
+    bool BadApplify = false,
+    string? BadAppleVideoPath = null)
 {
     public RenderSettings ToSettings(string projectDirectory, string? previewOutputPath)
     {
@@ -448,7 +451,13 @@ public sealed record RenderRequest(
             ChordMode = Chords,
             BalanceChordVolume = BalanceChords,
             HoldLastFrame = HoldLastFrame,
+            BadApplify = BadApplify,
         };
+
+        if (!string.IsNullOrWhiteSpace(BadAppleVideoPath))
+        {
+            settings.BadAppleVideoPath = BadAppleVideoPath.Trim();
+        }
 
         if (!string.IsNullOrWhiteSpace(VideoPath))
         {
@@ -476,6 +485,11 @@ public sealed record RenderRequest(
             if (track.Volume != 1)
             {
                 settings.TrackVolumes[track.Index] = track.Volume;
+            }
+
+            if (track.HidePicture)
+            {
+                settings.HiddenTracks.Add(track.Index);
             }
 
             settings.TrackEnvelopes[track.Index] =
