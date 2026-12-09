@@ -128,7 +128,7 @@ public sealed class NoteAudioMixer
             "-i", rawAudioPath,
             "-map", "0:v", "-map", "1:a",
             "-c:v", "copy",
-            "-af", "alimiter=limit=0.95:level=0",
+            "-af", "alimiter=limit=0.95:level=0:latency=1",
             "-c:a", "aac", "-b:a", "192k",
             "-movflags", "+faststart",
             outputPath,

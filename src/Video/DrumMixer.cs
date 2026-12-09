@@ -64,11 +64,14 @@ public sealed class DrumMixer
 
     private readonly string drumsDirectory;
     private readonly string cacheDirectory;
+    private readonly MediaInfo sourceInfo;
 
-    public DrumMixer(string projectDirectory, string cacheRoot)
+    /// <param name="sourceInfo">The instrument recording; its frame rate sets the grid the hits are snapped to.</param>
+    public DrumMixer(string projectDirectory, string cacheRoot, MediaInfo sourceInfo)
     {
         drumsDirectory = Path.Combine(projectDirectory, "assets", "drums");
         cacheDirectory = Path.Combine(cacheRoot, "drums");
+        this.sourceInfo = sourceInfo;
     }
 
     /// <summary>True for notes that are drum hits (MIDI channel 10).</summary>
@@ -95,7 +98,7 @@ public sealed class DrumMixer
             }
 
             var gain = sound.Level * (hit.Velocity / 127.0) * volumes.GetValueOrDefault(hit.TrackIndex, 1.0);
-            placed.Add((sound, (long)Math.Round(hit.StartSeconds * SampleRate), gain));
+            placed.Add((sound, FrameAlignedSampleIndex(hit.StartSeconds), gain));
         }
 
         var audioBySound = await LoadSamplesAsync(placed.Select(hit => hit.Sound).Distinct().ToList(), cancellationToken);
@@ -144,6 +147,17 @@ public sealed class DrumMixer
         {
             Console.WriteLine($"Note: drum note(s) {string.Join(", ", unmapped)} have no sound in the kit and are silent.");
         }
+    }
+
+    /// <summary>
+    /// Same rounding as the video and <see cref="NoteAudioMixer"/>: a hit snaps to the frame grid, so it lands exactly
+    /// where the notes of the instrument (whose clips start on whole frames) land. Exact times would be up to half a
+    /// frame off from them, a different amount on every note, which sounds like sloppy timing against the drums.
+    /// </summary>
+    private long FrameAlignedSampleIndex(double seconds)
+    {
+        var frame = Math.Round(seconds * sourceInfo.FpsNumerator / sourceInfo.FpsDenominator, MidpointRounding.AwayFromZero);
+        return (long)Math.Round(frame * sourceInfo.FpsDenominator / sourceInfo.FpsNumerator * SampleRate, MidpointRounding.AwayFromZero);
     }
 
     private async Task<Dictionary<DrumSound, float[]>> LoadSamplesAsync(

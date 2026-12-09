@@ -44,8 +44,8 @@ public static class AudioOverlay
 
         var inputCount = layers.Count + (videoInfo.HasAudio ? 1 : 0);
         filter += inputCount > 1
-            ? $"{mixInputs}amix=inputs={inputCount}:duration=longest:normalize=0,alimiter=limit=0.95:level=0[audio]"
-            : $"{mixInputs}alimiter=limit=0.95:level=0[audio]";
+            ? $"{mixInputs}amix=inputs={inputCount}:duration=longest:normalize=0,alimiter=limit=0.95:level=0:latency=1[audio]"
+            : $"{mixInputs}alimiter=limit=0.95:level=0:latency=1[audio]";
 
         arguments.AddRange(new[]
         {

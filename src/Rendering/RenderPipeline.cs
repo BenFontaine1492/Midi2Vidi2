@@ -388,7 +388,7 @@ public static class RenderPipeline
                     var drumsPath = Path.Combine(cacheRoot, $"drums_{Guid.NewGuid():N}.f32");
                     layerPaths.Add(drumsPath);
                     // The drum mixer applies the track volumes itself, per hit.
-                    await new DrumMixer(projectDirectory, cacheRoot).MixAsync(
+                    await new DrumMixer(projectDirectory, cacheRoot, videoInfo).MixAsync(
                         drumHits, settings.TrackVolumes, videoLength, drumsPath, cancellationToken);
                     layers.Add((drumsPath, 1.0));
                 }
