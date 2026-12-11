@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
 using Midi2Vidi.Midi;
 
@@ -21,6 +22,12 @@ public sealed class NoteAudioMixer
     private readonly NoteSampleLibrary sampleLibrary;
     private readonly string cacheDirectory;
 
+    /// <summary>
+    /// The audio of every recorded note, loaded once and shared: several tracks may be mixed at the same time,
+    /// and must neither extract the same note twice at once nor each hold their own copy.
+    /// </summary>
+    private readonly ConcurrentDictionary<int, Lazy<Task<float[]>>> loadedAudio = new();
+
     public NoteAudioMixer(string sourceVideoPath, MediaInfo sourceInfo, NoteSampleLibrary sampleLibrary, string cacheDirectory)
     {
         this.sourceVideoPath = sourceVideoPath;
@@ -38,10 +45,12 @@ public sealed class NoteAudioMixer
     /// Make notes quieter by 1/sqrt(number of notes sounding together), so chords are about as loud as single notes.
     /// </param>
     /// <param name="envelope">Volume shape of each note; its release continues after the note ends.</param>
+    /// <param name="log">Where to write the summary lines (default: the console).</param>
     public async Task MixAsync(
         IReadOnlyList<NoteEvent> notes, double lengthSeconds, bool balanceVolume, AdsrEnvelope envelope,
-        string rawOutputPath, CancellationToken cancellationToken = default)
+        string rawOutputPath, CancellationToken cancellationToken = default, Action<string>? log = null)
     {
+        log ??= line => Console.WriteLine(line);
         var totalFrames = FrameAlignedSampleIndex(lengthSeconds);
 
         var placedNotes = new List<PlacedNote>();
@@ -109,11 +118,11 @@ public sealed class NoteAudioMixer
         stream.Write(MemoryMarshal.AsBytes(mix.AsSpan()));
 
         var description = balanceVolume ? "balanced volume" : "full volume per note";
-        Console.WriteLine($"Audio: {placedNotes.Count} note(s) mixed ({description}"
+        log($"Audio: {placedNotes.Count} note(s) mixed ({description}"
             + (envelope.IsNeutral ? ")." : $"; {envelope})."));
         if (unplayable > 0)
         {
-            Console.WriteLine($"Warning: {unplayable} note(s) had no recording and are silent.");
+            log($"Warning: {unplayable} note(s) had no recording and are silent.");
         }
     }
 
@@ -199,34 +208,12 @@ public sealed class NoteAudioMixer
             CancellationToken = cancellationToken,
         };
 
-        await Parallel.ForEachAsync(samples, parallelOptions, async (sample, sampleCancellationToken) =>
+        await Parallel.ForEachAsync(samples, parallelOptions, async (sample, _) =>
         {
-            var cachedPath = Path.Combine(cacheDirectory, $"audio{sample.SampleIndex:D3}.f32");
-            if (!File.Exists(cachedPath))
-            {
-                var temporaryPath = Path.Combine(cacheDirectory, $"tmp_{Guid.NewGuid():N}.f32");
-                try
-                {
-                    await FFmpeg.RunAsync(new[]
-                    {
-                        "-ss", FFmpeg.Format(sample.StartSeconds),
-                        "-t", FFmpeg.Format(sample.LengthSeconds),
-                        "-i", sourceVideoPath,
-                        "-vn",
-                        "-af", $"aresample={SampleRate},aformat=sample_fmts=flt:channel_layouts=stereo",
-                        "-f", "f32le", "-ar", SampleRate.ToString(FFmpeg.Invariant), "-ac", Channels.ToString(FFmpeg.Invariant),
-                        temporaryPath,
-                    }, sampleCancellationToken);
-                    File.Move(temporaryPath, cachedPath, overwrite: true);
-                }
-                finally
-                {
-                    FFmpeg.TryDelete(temporaryPath);
-                }
-            }
-
-            var bytes = await File.ReadAllBytesAsync(cachedPath, sampleCancellationToken);
-            var audio = MemoryMarshal.Cast<byte, float>(bytes.AsSpan(0, bytes.Length / (sizeof(float) * Channels) * sizeof(float) * Channels)).ToArray();
+            // The render's token, not the loop's: the loaded audio is shared with other tracks' mixes.
+            var audio = await loadedAudio
+                .GetOrAdd(sample.SampleIndex, index => new Lazy<Task<float[]>>(() => LoadOneSampleAsync(sample, cancellationToken)))
+                .Value;
             lock (result)
             {
                 result[sample.SampleIndex] = audio;
@@ -234,5 +221,36 @@ public sealed class NoteAudioMixer
         });
 
         return result;
+    }
+
+    private async Task<float[]> LoadOneSampleAsync(NoteSample sample, CancellationToken cancellationToken)
+    {
+        var cachedPath = Path.Combine(cacheDirectory, $"audio{sample.SampleIndex:D3}.f32");
+        if (!File.Exists(cachedPath))
+        {
+            var temporaryPath = Path.Combine(cacheDirectory, $"tmp_{Guid.NewGuid():N}.f32");
+            try
+            {
+                await FFmpeg.RunAsync(new[]
+                {
+                    "-ss", FFmpeg.Format(sample.StartSeconds),
+                    "-t", FFmpeg.Format(sample.LengthSeconds),
+                    "-i", sourceVideoPath,
+                    "-vn",
+                    "-af", $"aresample={SampleRate},aformat=sample_fmts=flt:channel_layouts=stereo",
+                    "-f", "f32le", "-ar", SampleRate.ToString(FFmpeg.Invariant), "-ac", Channels.ToString(FFmpeg.Invariant),
+                    temporaryPath,
+                }, cancellationToken);
+                File.Move(temporaryPath, cachedPath, overwrite: true);
+            }
+            finally
+            {
+                FFmpeg.TryDelete(temporaryPath);
+            }
+        }
+
+        var bytes = await File.ReadAllBytesAsync(cachedPath, cancellationToken);
+        return MemoryMarshal.Cast<byte, float>(
+            bytes.AsSpan(0, bytes.Length / (sizeof(float) * Channels) * sizeof(float) * Channels)).ToArray();
     }
 }

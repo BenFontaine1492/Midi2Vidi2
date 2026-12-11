@@ -308,30 +308,41 @@ public static class RenderPipeline
             ? Path.Combine(cacheRoot, $"nolayers_{Guid.NewGuid():N}.mp4")
             : renderedPath;
 
-        // The steps of the progress bar. The weights are rough guesses of how long each step takes.
+        // The clips of all shown tracks are rendered in one batch first: a clip shared by several tracks is rendered
+        // once, and all workers stay busy until the last clip.
         bool NeedsOwnMix(int trackIndex) => audioMixer is not null && (useChords || !envelopes[trackIndex].IsNeutral);
+        var clipBatch = renderer.PlanClips(shownTracks.Select(track => (IReadOnlyList<Segment>)track.Segments));
+
+        // The steps of the progress bar. The weights are rough guesses of the seconds each step takes on a
+        // 6-core PC (measured with 53 tracks), relative to the video length; only their ratio matters.
+        var videoSeconds = shownTracks.Max(track => track.Segments.Count > 0 ? track.Segments[^1].EndSeconds : 0);
+        var clipStep = progress.AddStep("Rendering clips", 0.1 * clipBatch.MissingCount);
         var pictureSteps = new Dictionary<int, RenderProgress.Step>();
         var soundSteps = new Dictionary<int, RenderProgress.Step>();
         foreach (var (trackIndex, _, _) in shownTracks)
         {
-            var name = shownTracks.Count > 1 ? $"Track {trackIndex}: " : "";
-            pictureSteps[trackIndex] = progress.AddStep(name + "rendering the picture", 6);
+            pictureSteps[trackIndex] = progress.AddStep($"Track {trackIndex}: joining the clips", 0.3 + 0.004 * videoSeconds);
             if (NeedsOwnMix(trackIndex))
             {
-                soundSteps[trackIndex] = progress.AddStep(name + "mixing the sound", 1);
+                soundSteps[trackIndex] = progress.AddStep($"Track {trackIndex}: mixing the sound", 0.1 + 0.003 * videoSeconds);
             }
         }
 
-        // Combining decodes every track video at once: measured at about a third of the time of rendering the tracks,
-        // so its weight grows with the number of tracks.
+        // Combining decodes every track video at once, so it grows with the number of tracks.
         var combineStep = shownTracks.Count > 1
-            ? progress.AddStep($"Combining {shownTracks.Count} tracks into a split-screen video", 2.0 * shownTracks.Count)
+            ? progress.AddStep($"Combining {shownTracks.Count} tracks into a split-screen video",
+                0.005 * shownTracks.Count * videoSeconds)
             : null;
         var layerSteps = hiddenTracks.ToDictionary(
-            track => track.TrackIndex, track => progress.AddStep($"Track {track.TrackIndex}: mixing the sound (sound only)", 1));
-        var drumStep = drumHits.Count > 0 ? progress.AddStep("Mixing the drums", 1) : null;
-        var overlayStep = hasSoundLayers ? progress.AddStep("Mixing the sound-only layers into the video", 1) : null;
-        var badAppleStep = badAppleVideoPath is not null ? progress.AddStep("BadApplifying", 4) : null;
+            track => track.TrackIndex,
+            track => progress.AddStep($"Track {track.TrackIndex}: mixing the sound (sound only)", 0.01 * videoSeconds));
+        var drumStep = drumHits.Count > 0 ? progress.AddStep("Mixing the drums", 0.01 * videoSeconds) : null;
+        var overlayStep = hasSoundLayers
+            ? progress.AddStep("Mixing the sound-only layers into the video", 0.01 * videoSeconds)
+            : null;
+        var badAppleStep = badAppleVideoPath is not null
+            ? progress.AddStep("BadApplifying", (shownTracks.Count > 1 ? 0.25 : 0.05) * videoSeconds)
+            : null;
 
         // One track renders straight to the output; several tracks render to temporary files that are then tiled and mixed.
         var trackVideoPaths = new List<string>();
@@ -339,23 +350,62 @@ public static class RenderPipeline
         var stepStopwatch = Stopwatch.StartNew();
         try
         {
-            foreach (var (trackIndex, segments, notes) in shownTracks)
-            {
-                var trackOutputPath = shownTracks.Count == 1
+            clipStep.Begin();
+            await renderer.RenderClipsAsync(clipBatch, cancellationToken, clipStep.Report);
+            clipStep.Complete();
+
+            // Every path is known (and cleaned up in finally) before the first track starts.
+            var trackOutputPaths = shownTracks.ToDictionary(
+                track => track.TrackIndex,
+                track => shownTracks.Count == 1
                     ? withoutLayersPath
-                    : Path.Combine(cacheRoot, $"track{trackIndex}_{Guid.NewGuid():N}.mp4");
-                if (shownTracks.Count > 1)
+                    : Path.Combine(cacheRoot, $"track{track.TrackIndex}_{Guid.NewGuid():N}.mp4"));
+            if (shownTracks.Count > 1)
+            {
+                trackVideoPaths.AddRange(shownTracks.Select(track => trackOutputPaths[track.TrackIndex]));
+            }
+
+            // The tracks are processed side by side: joining the clips, mixing and muxing the sound each use about
+            // one core. Each track collects its log lines and prints them as one block when it is done.
+            var finishedTracks = 0;
+            var consoleGate = new object();
+            if (shownTracks.Count > 1)
+            {
+                progress.SetStage($"Rendering {shownTracks.Count} tracks");
+            }
+
+            var trackOptions = new ParallelOptions
+            {
+                MaxDegreeOfParallelism = shownTracks.Count == 1 ? 1 : TrackParallelism,
+                CancellationToken = cancellationToken,
+            };
+            await Parallel.ForEachAsync(shownTracks, trackOptions, async (track, trackToken) =>
+            {
+                var (trackIndex, segments, notes) = track;
+                var lines = new List<string>();
+                void Log(string line)
                 {
-                    trackVideoPaths.Add(trackOutputPath);
-                    Console.WriteLine($"--- Track {trackIndex} ---");
+                    if (shownTracks.Count == 1)
+                    {
+                        Console.WriteLine(line); // a single track keeps its live log
+                    }
+                    else
+                    {
+                        lines.Add(line);
+                    }
                 }
 
-                var envelope = envelopes[trackIndex];
+                var trackOutputPath = trackOutputPaths[trackIndex];
                 var pictureStep = pictureSteps[trackIndex];
-                pictureStep.Begin();
+                if (shownTracks.Count == 1)
+                {
+                    pictureStep.Begin();
+                }
+
+                VideoRenderer.RenderStats stats;
                 if (!NeedsOwnMix(trackIndex))
                 {
-                    await renderer.RenderAsync(segments, trackOutputPath, cancellationToken, pictureStep.Report);
+                    stats = await renderer.RenderAsync(segments, trackOutputPath, trackToken, pictureStep.Report, Log);
                     pictureStep.Complete();
                 }
                 else
@@ -365,15 +415,19 @@ public static class RenderPipeline
                     var mixPath = Path.ChangeExtension(pictureOnlyPath, ".f32");
                     try
                     {
-                        await renderer.RenderAsync(segments, pictureOnlyPath, cancellationToken, pictureStep.Report);
+                        stats = await renderer.RenderAsync(segments, pictureOnlyPath, trackToken, pictureStep.Report, Log);
                         pictureStep.Complete();
                         var soundStep = soundSteps[trackIndex];
-                        soundStep.Begin();
+                        if (shownTracks.Count == 1)
+                        {
+                            soundStep.Begin();
+                        }
+
                         await audioMixer!.MixAsync(
                             HeardNotes(trackIndex, segments, notes), segments[^1].EndSeconds,
-                            useChords && settings.BalanceChordVolume, envelope, mixPath, cancellationToken);
+                            useChords && settings.BalanceChordVolume, envelopes[trackIndex], mixPath, trackToken, Log);
                         soundStep.Report(0.7);
-                        await NoteAudioMixer.MuxAsync(pictureOnlyPath, mixPath, trackOutputPath, cancellationToken);
+                        await NoteAudioMixer.MuxAsync(pictureOnlyPath, mixPath, trackOutputPath, trackToken);
                         soundStep.Complete();
                     }
                     finally
@@ -383,16 +437,31 @@ public static class RenderPipeline
                     }
                 }
 
-                if (renderer.TransposedSegmentCount > 0)
+                if (stats.TransposedSegmentCount > 0)
                 {
-                    Console.WriteLine($"Note: {renderer.TransposedSegmentCount} note(s) were outside the recorded range and moved by octaves.");
+                    Log($"Note: {stats.TransposedSegmentCount} note(s) were outside the recorded range and moved by octaves.");
                 }
 
-                if (renderer.UnplayableSegmentCount > 0)
+                if (stats.UnplayableSegmentCount > 0)
                 {
-                    Console.WriteLine($"Warning: {renderer.UnplayableSegmentCount} note(s) had no recording and became rests.");
+                    Log($"Warning: {stats.UnplayableSegmentCount} note(s) had no recording and became rests.");
                 }
-            }
+
+                if (shownTracks.Count > 1)
+                {
+                    var finished = Interlocked.Increment(ref finishedTracks);
+                    lock (consoleGate)
+                    {
+                        Console.WriteLine($"--- Track {trackIndex} ({finished}/{shownTracks.Count} done) ---");
+                        foreach (var line in lines)
+                        {
+                            Console.WriteLine(line);
+                        }
+                    }
+
+                    progress.SetStage($"Rendering {shownTracks.Count} tracks ({finished} done)");
+                }
+            });
 
             if (trackVideoPaths.Count > 1)
             {
@@ -487,6 +556,13 @@ public static class RenderPipeline
         Console.WriteLine($"Done in {stopwatch.Elapsed.TotalSeconds:0.#}s: {outputPath}");
         return outputPath;
     }
+
+    /// <summary>
+    /// How many tracks are processed at the same time. Most of the work per track uses about one core; leave some
+    /// room for ffmpeg's own threads. Each track with mixed sound also holds its whole sound in memory
+    /// (about 23 MB per minute), which limits this too.
+    /// </summary>
+    private static int TrackParallelism => Math.Clamp(Environment.ProcessorCount * 2 / 3, 2, 6);
 
     public static string DefaultOutputName(string midiPath, IReadOnlyList<int> trackIndices) =>
         Path.GetFileNameWithoutExtension(midiPath)

@@ -26,7 +26,7 @@ public sealed class VideoRenderer
     /// A clip to render: a note sample (or a rest when Sample is null) lasting FrameCount frames.
     /// The last HoldFrames of a note clip are a pause that keeps showing the note's last frame, in silence.
     /// </summary>
-    private sealed record ClipKey(NoteSample? Sample, int FrameCount, int HoldFrames = 0)
+    internal sealed record ClipKey(NoteSample? Sample, int FrameCount, int HoldFrames = 0)
     {
         public int NoteFrameCount => FrameCount - HoldFrames;
 
@@ -65,29 +65,77 @@ public sealed class VideoRenderer
 
     public int OutputHeight => outputHeight;
 
-    public int TransposedSegmentCount { get; private set; }
+    /// <summary>How many notes of a rendered track were moved by octaves or had no recording at all.</summary>
+    public readonly record struct RenderStats(int TransposedSegmentCount, int UnplayableSegmentCount);
 
-    public int UnplayableSegmentCount { get; private set; }
+    /// <summary>The clips several tracks need, so they can all be rendered in one go (see <see cref="PlanClips"/>).</summary>
+    public sealed class ClipBatch
+    {
+        internal ClipBatch(IReadOnlyList<ClipKey> missingClips, int distinctCount)
+        {
+            MissingClips = missingClips;
+            DistinctCount = distinctCount;
+        }
 
-    /// <summary>Share of <c>onProgress</c> that rendering the clips takes; joining them takes the rest.</summary>
+        internal IReadOnlyList<ClipKey> MissingClips { get; }
+
+        /// <summary>Clips that are not in the cache yet and must be rendered.</summary>
+        public int MissingCount => MissingClips.Count;
+
+        /// <summary>Different clips needed by all tracks together.</summary>
+        public int DistinctCount { get; }
+    }
+
+    /// <summary>Share of <c>onProgress</c> that rendering missing clips takes; joining them takes the rest.</summary>
     private const double ClipRenderingShare = 0.85;
 
-    /// <param name="onProgress">Optional: called with how far the render is (0..1).</param>
-    public async Task RenderAsync(
-        IReadOnlyList<Segment> segments, string outputPath, CancellationToken cancellationToken = default,
-        Action<double>? onProgress = null)
+    /// <summary>
+    /// Finds the clips all the given tracks need that are not cached yet. Rendering them in one batch
+    /// (<see cref="RenderClipsAsync"/>) renders a clip shared by
+    /// several tracks only once and keeps all workers busy until the last clip.
+    /// </summary>
+    public ClipBatch PlanClips(IEnumerable<IReadOnlyList<Segment>> tracks)
     {
-        var timeline = BuildFrameTimeline(segments);
+        var distinctClips = tracks.SelectMany(segments => BuildFrameTimeline(segments).Clips).Distinct().ToList();
+        var missingClips = distinctClips.Where(clip => !File.Exists(Path.Combine(cacheDirectory, clip.FileName))).ToList();
+        return new ClipBatch(missingClips, distinctClips.Count);
+    }
+
+    public async Task RenderClipsAsync(
+        ClipBatch batch, CancellationToken cancellationToken = default, Action<double>? onProgress = null)
+    {
+        Console.WriteLine($"Clips for all tracks: {batch.DistinctCount} distinct, {batch.MissingCount} new to render. "
+            + $"Cache: {cacheDirectory}");
+        await RenderMissingClipsAsync(batch.MissingClips, cancellationToken, onProgress, line => Console.WriteLine(line));
+    }
+
+    /// <summary>
+    /// Renders one track. Safe to call for several tracks at the same time once their clips are rendered
+    /// (<see cref="PlanClips"/>); a clip that is still missing is rendered here.
+    /// </summary>
+    /// <param name="onProgress">Optional: called with how far the render is (0..1).</param>
+    /// <param name="log">Where to write progress lines (default: the console).</param>
+    public async Task<RenderStats> RenderAsync(
+        IReadOnlyList<Segment> segments, string outputPath, CancellationToken cancellationToken = default,
+        Action<double>? onProgress = null, Action<string>? log = null)
+    {
+        log ??= line => Console.WriteLine(line);
+        var (timeline, stats) = BuildFrameTimeline(segments);
         if (timeline.Count == 0)
         {
             throw new InvalidOperationException("Nothing to render: the selected track has no playable notes.");
         }
 
         var distinctClips = timeline.Distinct().ToList();
-        Console.WriteLine($"Timeline: {timeline.Count} clips, {distinctClips.Count} distinct. Cache: {cacheDirectory}");
+        log($"Timeline: {timeline.Count} clips, {distinctClips.Count} distinct.");
 
-        await RenderClipsAsync(distinctClips, cancellationToken,
-            onProgress is null ? null : fraction => onProgress(fraction * ClipRenderingShare));
+        var missingClips = distinctClips.Where(clip => !File.Exists(Path.Combine(cacheDirectory, clip.FileName))).ToList();
+        if (missingClips.Count > 0)
+        {
+            await RenderMissingClipsAsync(missingClips, cancellationToken,
+                onProgress is null ? null : fraction => onProgress(fraction * ClipRenderingShare), log);
+        }
+
         onProgress?.Invoke(ClipRenderingShare);
         var timelineSeconds = FramesToSeconds(timeline.Sum(clip => clip.FrameCount));
 
@@ -104,7 +152,7 @@ public sealed class VideoRenderer
             await File.WriteAllTextAsync(concatListPath, concatList.ToString(), cancellationToken);
 
             Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(outputPath))!);
-            Console.WriteLine("Joining clips...");
+            log("Joining clips...");
             await FFmpeg.RunAsync(new[]
             {
                 "-f", "concat", "-safe", "0", "-i", concatListPath,
@@ -124,16 +172,18 @@ public sealed class VideoRenderer
         {
             FFmpeg.TryDelete(concatListPath);
         }
+
+        return stats;
     }
 
     /// <summary>
     /// Snaps segment boundaries to the frame grid. Boundaries are rounded on absolute time,
     /// so rounding errors never accumulate into drift on long songs.
     /// </summary>
-    private List<ClipKey> BuildFrameTimeline(IReadOnlyList<Segment> segments)
+    private (List<ClipKey> Clips, RenderStats Stats) BuildFrameTimeline(IReadOnlyList<Segment> segments)
     {
-        TransposedSegmentCount = 0;
-        UnplayableSegmentCount = 0;
+        var transposedSegmentCount = 0;
+        var unplayableSegmentCount = 0;
 
         var timeline = new List<ClipKey>();
         foreach (var segment in segments)
@@ -154,12 +204,12 @@ public sealed class VideoRenderer
                     sample = resolvedSample;
                     if (wasTransposed)
                     {
-                        TransposedSegmentCount++;
+                        transposedSegmentCount++;
                     }
                 }
                 else
                 {
-                    UnplayableSegmentCount++;
+                    unplayableSegmentCount++;
                 }
             }
 
@@ -188,14 +238,19 @@ public sealed class VideoRenderer
             timeline.Add(new ClipKey(sample, frameCount));
         }
 
-        return timeline;
+        return (timeline, new RenderStats(transposedSegmentCount, unplayableSegmentCount));
     }
 
-    private async Task RenderClipsAsync(
-        IReadOnlyList<ClipKey> clips, CancellationToken cancellationToken, Action<double>? onProgress)
+    private async Task RenderMissingClipsAsync(
+        IReadOnlyList<ClipKey> missingClips, CancellationToken cancellationToken, Action<double>? onProgress,
+        Action<string> log)
     {
-        var missingClips = clips.Where(clip => !File.Exists(Path.Combine(cacheDirectory, clip.FileName))).ToList();
-        Console.WriteLine($"Rendering {missingClips.Count} new clips ({clips.Count - missingClips.Count} cached)...");
+        if (missingClips.Count == 0)
+        {
+            return;
+        }
+
+        log($"Rendering {missingClips.Count} new clips...");
 
         var renderedCount = 0;
         var errors = new ConcurrentQueue<Exception>();
@@ -227,7 +282,7 @@ public sealed class VideoRenderer
             onProgress?.Invoke(done / (double)missingClips.Count);
             if (done % 10 == 0 || done == missingClips.Count)
             {
-                Console.WriteLine($"  rendered {done}/{missingClips.Count} clips");
+                log($"  rendered {done}/{missingClips.Count} clips");
             }
         });
 

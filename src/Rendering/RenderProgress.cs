@@ -26,6 +26,15 @@ public sealed class RenderProgress
         return step;
     }
 
+    /// <summary>Sets the text shown above the bar, for work that runs several steps at once.</summary>
+    public void SetStage(string text)
+    {
+        lock (gate)
+        {
+            stage = text;
+        }
+    }
+
     /// <summary>Marks the whole render as done (100 %).</summary>
     public void Finish()
     {

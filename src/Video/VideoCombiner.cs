@@ -101,7 +101,8 @@ public static class VideoCombiner
                 "-filter_complex", $"{tileFilters}{videoInputs}xstack=inputs={count}:layout={layout}:fill=black[video]",
                 "-map", "[video]", "-map", $"{count}:a",
                 "-t", FFmpeg.Format(videoLength),
-                "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
+                // superfast: noticeably quicker than veryfast on this big picture, files slightly larger, same look.
+                "-c:v", "libx264", "-preset", "superfast", "-crf", "20", "-pix_fmt", "yuv420p",
                 "-c:a", "aac", "-b:a", "192k",
                 "-movflags", "+faststart",
                 outputPath,
