@@ -49,17 +49,24 @@ public sealed class TempoMap
 
     public double TicksToSeconds(int tick)
     {
-        var section = sections[0];
-        foreach (var candidate in sections)
+        // Binary search for the last section starting at or before the tick: some files have tens of thousands of
+        // tempo changes and millions of notes, where a linear search took hours.
+        var low = 0;
+        var high = sections.Count - 1;
+        while (low < high)
         {
-            if (candidate.StartTick > tick)
+            var middle = (low + high + 1) / 2;
+            if (sections[middle].StartTick <= tick)
             {
-                break;
+                low = middle;
             }
-
-            section = candidate;
+            else
+            {
+                high = middle - 1;
+            }
         }
 
+        var section = sections[low];
         return section.StartSeconds + TickSpanToSeconds(tick - section.StartTick, section.MicrosecondsPerQuarterNote);
     }
 

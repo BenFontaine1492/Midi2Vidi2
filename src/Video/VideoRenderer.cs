@@ -40,9 +40,10 @@ public sealed class VideoRenderer
     /// <param name="holdLastFrame">
     /// Pauses after a note keep showing its last frame instead of a black screen (no flicker between close notes).
     /// </param>
+    /// <param name="outputSize">Size of the rendered picture (e.g. smaller for a fast preview); null = the source size.</param>
     public VideoRenderer(
         string sourceVideoPath, MediaInfo sourceInfo, NoteSampleLibrary sampleLibrary, string cacheRootDirectory,
-        bool holdLastFrame = false)
+        bool holdLastFrame = false, (int Width, int Height)? outputSize = null)
     {
         this.sourceVideoPath = sourceVideoPath;
         this.sourceInfo = sourceInfo;
@@ -50,8 +51,9 @@ public sealed class VideoRenderer
         this.holdLastFrame = holdLastFrame;
 
         // yuv420p needs even dimensions.
-        outputWidth = sourceInfo.Width / 2 * 2;
-        outputHeight = sourceInfo.Height / 2 * 2;
+        var (width, height) = outputSize ?? (sourceInfo.Width, sourceInfo.Height);
+        outputWidth = Math.Max(2, width / 2 * 2);
+        outputHeight = Math.Max(2, height / 2 * 2);
 
         // The cache is only valid for this exact source video + timestamps, so key it by their fingerprint.
         cacheDirectory = Path.Combine(cacheRootDirectory, ComputeSourceFingerprint());

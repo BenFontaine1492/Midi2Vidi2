@@ -84,6 +84,12 @@ public sealed class RenderSettings
     public double? PreviewStartSeconds { get; set; }
 
     public double PreviewLengthSeconds { get; set; } = 10;
+
+    /// <summary>
+    /// A preview must fit into a 16:9 box this many pixels high (240 = 426x240), so it renders fast.
+    /// 0 = the same size as the full video. Not used for a full render.
+    /// </summary>
+    public int PreviewHeight { get; set; } = 240;
 }
 
 /// <summary>A note to remove from one track: an exact note like "G3", or a note name like "G" for all octaves.</summary>

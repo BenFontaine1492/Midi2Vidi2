@@ -9,6 +9,33 @@ public static class VideoCombiner
     /// <summary>Share of <c>onProgress</c> that mixing the sound takes; encoding the picture takes the rest.</summary>
     private const double AudioShare = 0.1;
 
+    /// <summary>Grid as square as possible, filled row by row (2 tracks = side by side, 3-4 = 2x2, ...).</summary>
+    public static (int Columns, int Rows) GridSize(int count)
+    {
+        var columns = (int)Math.Ceiling(Math.Sqrt(Math.Max(1, count)));
+        var rows = (int)Math.Ceiling(count / (double)columns);
+        return (columns, Math.Max(1, rows));
+    }
+
+    /// <summary>
+    /// The tile size (never larger than the given one) at which a grid of <paramref name="count"/> tiles fits into a
+    /// 16:9 box <paramref name="maxHeight"/> pixels high. 0 = no limit.
+    /// </summary>
+    public static (int Width, int Height) FitTile(int count, int tileWidth, int tileHeight, int maxHeight)
+    {
+        if (maxHeight <= 0)
+        {
+            return (tileWidth, tileHeight);
+        }
+
+        var (columns, rows) = GridSize(count);
+        var maxWidth = maxHeight * 16 / 9;
+        var scale = Math.Min(1.0, Math.Min(
+            maxWidth / (double)(columns * tileWidth), maxHeight / (double)(rows * tileHeight)));
+        // yuv420p needs even sizes.
+        return (Math.Max(2, (int)(tileWidth * scale) / 2 * 2), Math.Max(2, (int)(tileHeight * scale) / 2 * 2));
+    }
+
     /// <param name="volumes">Volume factor per input (1 = unchanged, 0.6 = 40% quieter), same order as the paths.</param>
     /// <param name="durationSeconds">Length of the longest input; only used for <paramref name="onProgress"/>.</param>
     /// <param name="onProgress">Optional: called with how far the work is (0..1).</param>
@@ -27,23 +54,13 @@ public static class VideoCombiner
             throw new ArgumentException("Combining needs at least two track videos.");
         }
 
-        // Grid as square as possible, filled row by row (2 tracks = side by side, 3-4 = 2x2, ...).
-        var columns = (int)Math.Ceiling(Math.Sqrt(count));
-        var rows = (int)Math.Ceiling(count / (double)columns);
+        var (columns, rows) = GridSize(count);
 
         // Many full-size tiles make a huge video (53 tracks of 640x480 = 5120x3360) that is slow to encode and that
         // many players cannot play. Scale the tiles down so the whole grid fits the limit.
         var sourceTileWidth = tileWidth;
         var sourceTileHeight = tileHeight;
-        if (maxHeight > 0)
-        {
-            var maxWidth = maxHeight * 16 / 9;
-            var scale = Math.Min(1.0, Math.Min(
-                maxWidth / (double)(columns * tileWidth), maxHeight / (double)(rows * tileHeight)));
-            // yuv420p needs even sizes.
-            tileWidth = Math.Max(2, (int)(tileWidth * scale) / 2 * 2);
-            tileHeight = Math.Max(2, (int)(tileHeight * scale) / 2 * 2);
-        }
+        (tileWidth, tileHeight) = FitTile(count, tileWidth, tileHeight, maxHeight);
 
         var scaled = tileWidth != sourceTileWidth || tileHeight != sourceTileHeight;
         Console.WriteLine($"Split screen: {columns}x{rows} tiles of {tileWidth}x{tileHeight} = "

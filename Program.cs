@@ -16,6 +16,7 @@ using Midi2Vidi.Video;
 //                 [--balance-chords]            with --chords: notes sounding together are made quieter
 //                 [--hold-frame]                pauses keep the last picture instead of turning black (no flicker)
 //                 [--max-height <pixels>]       split screen fits into 16:9 at this height (default 1080, 0 = no limit)
+//                 [--preview-height <pixels>]   a preview fits into 16:9 at this height (default 240, 0 = full size)
 //                 [--bad-apple [<silhouette.mp4>]]  easter egg: invert the colors where the silhouette video is black
 //                                               (default assets/badapple.mp4; not included, supply your own)
 //                 [--adsr <attack>,<decay>,<sustain>,<release>]  note envelope, e.g. 0.01,0.1,0.8,0.3
@@ -176,6 +177,7 @@ internal sealed class CommandLineOptions
                 case "--balance-chords": settings.BalanceChordVolume = true; break;
                 case "--hold-frame": settings.HoldLastFrame = true; break;
                 case "--max-height": settings.MaxSplitScreenHeight = int.Parse(NextValue(), CultureInfo.InvariantCulture); break;
+                case "--preview-height": settings.PreviewHeight = int.Parse(NextValue(), CultureInfo.InvariantCulture); break;
                 case "--bad-apple":
                     // The video is optional: "--bad-apple" alone uses the default path.
                     settings.BadApplify = true;

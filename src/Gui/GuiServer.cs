@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -19,7 +20,7 @@ namespace Midi2Vidi.Gui;
 public static class GuiServer
 {
     public const int DefaultPort = 5180;
-    private const long MaxUploadBytes = 20 * 1024 * 1024;
+    private const long MaxUploadBytes = 100 * 1024 * 1024;
     private const long MaxVideoUploadBytes = 4L * 1024 * 1024 * 1024;
     private const string RecordingsFolder = "recordings";
     private static readonly string[] VideoExtensions = { ".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v" };
@@ -70,31 +71,49 @@ public static class GuiServer
             var fullPath = ResolveProjectFile(path, projectDirectory);
             var drums = includeDrums ?? false;
             var song = MidiSong.Load(fullPath, drums);
-            return Results.Ok(new
+            var body = new
             {
                 path,
                 initialBpm = song.TempoMap.InitialBpm,
                 tempoChanges = song.TempoMap.TempoChangeCount,
-                tracks = song.Tracks.Select(track => new
+                tracks = song.Tracks.Select(track =>
                 {
-                    index = track.TrackIndex,
-                    name = track.Name,
-                    noteCount = track.NoteCount,
-                    range = track.NoteCount > 0
-                        ? $"{NoteNames.ToName(track.LowestPitch)}..{NoteNames.ToName(track.HighestPitch)}"
-                        : "",
-                    channels = track.Channels,
-                    // Counted even when drums are switched off, so the GUI can mark drum tracks either way.
-                    drumNotes = song.Extractor.ExtractNotes(track.TrackIndex, includeDrums: true).Count(DrumMixer.IsDrum),
-                    // [start, end, pitch] per note, in seconds of the original tempo.
-                    notes = song.Extractor.ExtractNotes(track.TrackIndex, drums)
-                        .Select(note => new[] { Math.Round(note.StartSeconds, 4), Math.Round(note.EndSeconds, 4), note.Pitch }),
+                    // Extracted once with drums; the drum count and the shown notes are both taken from it.
+                    var allNotes = song.Extractor.ExtractNotes(track.TrackIndex, includeDrums: true);
+                    return new
+                    {
+                        index = track.TrackIndex,
+                        name = track.Name,
+                        noteCount = track.NoteCount,
+                        range = track.NoteCount > 0
+                            ? $"{NoteNames.ToName(track.LowestPitch)}..{NoteNames.ToName(track.HighestPitch)}"
+                            : "",
+                        channels = track.Channels,
+                        // Counted even when drums are switched off, so the GUI can mark drum tracks either way.
+                        drumNotes = allNotes.Count(DrumMixer.IsDrum),
+                        // [start, end, pitch] per note, in seconds of the original tempo.
+                        notes = allNotes
+                            .Where(note => drums || note.Channel != NoteExtractor.DrumChannel)
+                            .Select(note => new[] { Math.Round(note.StartSeconds, 4), Math.Round(note.EndSeconds, 4), note.Pitch }),
+                    };
                 }),
-            });
+            };
+
+            // Serialized up front so the response has a Content-Length: the GUI shows a download progress bar,
+            // which matters for files with millions of notes (tens of MB of JSON).
+            var json = JsonSerializer.SerializeToUtf8Bytes(body, JsonSerializerOptions.Web);
+            return Results.Bytes(json, "application/json; charset=utf-8");
         }));
 
-        app.MapPost("/api/upload", async (HttpRequest request, string name) =>
+        app.MapPost("/api/upload", async (HttpContext context, string name) =>
         {
+            var request = context.Request;
+            if (context.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } sizeLimit)
+            {
+                // Kestrel's default limit (~30 MB) is below MaxUploadBytes.
+                sizeLimit.MaxRequestBodySize = MaxUploadBytes;
+            }
+
             var fileName = SanitizeFileName(Path.GetFileNameWithoutExtension(name)) + ".mid";
             var targetPath = Path.Combine(projectDirectory, "midiFiles", fileName);
             Directory.CreateDirectory(Path.GetDirectoryName(targetPath)!);
@@ -104,7 +123,7 @@ public static class GuiServer
                 await request.Body.CopyToAsync(memory);
                 if (memory.Length == 0 || memory.Length > MaxUploadBytes)
                 {
-                    return Results.BadRequest(new { error = "The file is empty or larger than 20 MB." });
+                    return Results.BadRequest(new { error = "The file is empty or larger than 100 MB." });
                 }
 
                 await File.WriteAllBytesAsync(targetPath, memory.ToArray());
@@ -440,7 +459,8 @@ public sealed record RenderRequest(
     bool HoldLastFrame = false,
     bool BadApplify = false,
     string? BadAppleVideoPath = null,
-    int MaxSplitScreenHeight = 1080)
+    int MaxSplitScreenHeight = 1080,
+    int PreviewHeight = 240)
 {
     public RenderSettings ToSettings(string projectDirectory, string? previewOutputPath)
     {
@@ -509,6 +529,7 @@ public sealed record RenderRequest(
         {
             settings.PreviewStartSeconds = PreviewStart;
             settings.PreviewLengthSeconds = Math.Clamp(PreviewLength, 1, 600);
+            settings.PreviewHeight = Math.Max(0, PreviewHeight);
             settings.OutputPath = previewOutputPath;
         }
         else if (!string.IsNullOrWhiteSpace(OutputName))

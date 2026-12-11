@@ -146,6 +146,7 @@ A `Makefile` wraps these commands as well (`make render MIDI=... TRACK=1`, `make
 | `--balance-chords` | off | With `--chords`: notes sounding together get quieter, so chords are about as loud as single notes |
 | `--hold-frame` | off | Pauses between notes keep showing the last picture instead of a black screen, so short pauses do not flicker. The sound is unchanged |
 | `--max-height <pixels>` | 1080 | A split-screen video must fit into a 16:9 box this high (1080 = 1920x1080); with many tracks the tiles are scaled down. `0` = no limit |
+| `--preview-height <pixels>` | 240 | A preview (`--preview-start`) must fit into a 16:9 box this high, so it renders fast. `0` = same size as the full video |
 | `--bad-apple [<file>]` | off (`assets/badapple.mp4`) | Invert the colors wherever the black-and-white silhouette video `<file>` is black (e.g. the "Bad Apple!!" video, not included). In the `Makefile`: `BAD_APPLE=1 BAD_APPLE_VIDEO=<file>` |
 | `--adsr <a>,<d>,<s>,<r>` | `0,0,1,0` (off) | Note envelope: attack, decay and release in seconds, sustain level 0..1, e.g. `0.01,0.1,0.8,0.3` |
 | `--track-adsr <track>=<a>,<d>,<s>,<r>` | | Envelope for one track, overrides `--adsr`. Repeat for several tracks |

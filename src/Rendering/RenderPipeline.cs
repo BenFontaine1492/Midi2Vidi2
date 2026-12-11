@@ -258,7 +258,22 @@ public static class RenderPipeline
             Console.WriteLine($"BadApplify: colors are inverted where {settings.BadAppleVideoPath} is black.");
         }
 
-        var renderer = new VideoRenderer(videoPath, videoInfo, sampleLibrary, cacheRoot, settings.HoldLastFrame);
+        // A preview renders its clips small from the start, so the whole (split-screen) picture fits the preview size.
+        (int Width, int Height)? tileSize = null;
+        var maxCombinedHeight = settings.MaxSplitScreenHeight;
+        if (settings.PreviewStartSeconds is not null && settings.PreviewHeight > 0)
+        {
+            tileSize = VideoCombiner.FitTile(
+                Math.Max(1, shownTracks.Count), videoInfo.Width, videoInfo.Height, settings.PreviewHeight);
+            maxCombinedHeight = maxCombinedHeight > 0
+                ? Math.Min(maxCombinedHeight, settings.PreviewHeight)
+                : settings.PreviewHeight;
+            Console.WriteLine($"Preview resolution: up to {settings.PreviewHeight}p "
+                + $"(tiles of {tileSize.Value.Width}x{tileSize.Value.Height}).");
+        }
+
+        var renderer = new VideoRenderer(
+            videoPath, videoInfo, sampleLibrary, cacheRoot, settings.HoldLastFrame, tileSize);
         if (settings.HoldLastFrame)
         {
             Console.WriteLine("Pauses between notes keep the last picture instead of turning black.");
@@ -475,7 +490,7 @@ public static class RenderPipeline
                 var combinedLength = shownTracks.Max(track => track.Segments.Count > 0 ? track.Segments[^1].EndSeconds : 0);
                 await VideoCombiner.CombineAsync(
                     trackVideoPaths, volumes, renderer.OutputWidth, renderer.OutputHeight, withoutLayersPath, cancellationToken,
-                    combinedLength, combineStep.Report, settings.MaxSplitScreenHeight);
+                    combinedLength, combineStep.Report, maxCombinedHeight);
                 combineStep.Complete();
                 Console.WriteLine($"Combined in {stepStopwatch.Elapsed.TotalSeconds:0.#}s.");
             }

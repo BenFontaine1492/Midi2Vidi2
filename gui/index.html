@@ -44,6 +44,12 @@
   #progressBox.cancelled #progressFill { background: var(--muted); }
   #progressBox.done #progressFill { background: var(--good); }
   #progressBox + details summary { margin-top: 6px; }
+  #songLoading { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); }
+  #songLoading[hidden] { display: none; }
+  #songLoading .progress-track { width: 160px; }
+  #songLoadingFill { height: 100%; width: 0; background: var(--accent); transition: width .2s ease; }
+  #songLoading.indeterminate #songLoadingFill { width: 30%; transition: none; animation: song-loading 1.2s ease-in-out infinite; }
+  @keyframes song-loading { from { transform: translateX(-100%); } to { transform: translateX(340%); } }
   pre#log { max-height: 240px; overflow: auto; background: #111318; padding: 8px; border-radius: 5px; font-size: 12px; margin: 8px 0 0; white-space: pre-wrap; }
   details summary { cursor: pointer; color: var(--muted); margin-top: 10px; }
   details > .grid { margin-top: 10px; }
@@ -122,6 +128,10 @@
   <button id="uploadButton">Add MIDI file…</button>
   <input id="uploadInput" type="file" accept=".mid,.midi" hidden>
   <span id="songInfo" class="hint"></span>
+  <span id="songLoading" hidden>
+    <span class="progress-track" role="progressbar" aria-label="Loading MIDI file"><span id="songLoadingFill"></span></span>
+    <span id="songLoadingText"></span>
+  </span>
   <span class="spacer"></span>
   <button id="instrumentButton" class="badge badge-warn" title="Open the instrument recording (video and timestamps), used for every MIDI file">
     <span id="instrumentIcon">!</span><span id="instrumentText">Instrument</span>
@@ -174,6 +184,19 @@
               <option value="0">no limit</option>
             </select>
             <span class="info" tabindex="0" title="With several shown tracks, the whole split-screen video must fit into this 16:9 size; the tiles are scaled down. Larger sizes take much longer to render (no limit: 50 tracks make a 5120x3360 video, which many players cannot play). A single track is never scaled.">i</span>
+          </span>
+
+          <label for="previewHeight">Preview resolution</label>
+          <span>
+            <select id="previewHeight">
+              <option value="144">144p</option>
+              <option value="240">240p</option>
+              <option value="360">360p</option>
+              <option value="480">480p</option>
+              <option value="720">720p</option>
+              <option value="0">full size</option>
+            </select>
+            <span class="info" tabindex="0" title="Previews are rendered at this size (the whole split screen fits into 16:9 at this height), so they are fast. Smaller is faster. The full video is not affected. Full size: the preview looks exactly like the full video.">i</span>
           </span>
 
           <label for="badApplify">BadApplify</label>
@@ -382,14 +405,14 @@ const AUTO_PREVIEW_DELAY_MS = 600;
 const DEFAULTS = {
   transpose: 12, sampleOffset: 0.06, bpmOffset: 0, includeDrums: false, chords: false, balanceChords: false,
   volumePresets: true, envelopePresets: false,
-  holdLastFrame: false, maxSplitScreenHeight: '1080', badApplify: false, badAppleVideoPath: 'assets/badapple.mp4', outputName: '',
+  holdLastFrame: false, maxSplitScreenHeight: '1080', previewHeight: '240', badApplify: false, badAppleVideoPath: 'assets/badapple.mp4', outputName: '',
   videoPath: 'assets/notes.mp4', timestampsPath: 'assets/notesTimestamps.txt', basePitch: 62, previewStart: 0,
   previewLength: 10, selectedTrack: null,
 };
 const ENVELOPE_DEFAULTS = { attack: 0, decay: 0, sustain: 100, release: 0 }; // ms, ms, %, ms (per track)
 const TRACK_DEFAULTS = { use: false, transpose: 0, volume: 1, exclude: '', hidePicture: false, ...ENVELOPE_DEFAULTS };
 const ENVELOPE_FIELDS = Object.keys(ENVELOPE_DEFAULTS);
-const GLOBAL_FIELDS = ['transpose', 'sampleOffset', 'bpmOffset', 'includeDrums', 'chords', 'balanceChords', 'volumePresets', 'envelopePresets', 'holdLastFrame', 'maxSplitScreenHeight', 'badApplify', 'badAppleVideoPath', 'outputName', 'videoPath', 'timestampsPath', 'basePitch', 'previewLength'];
+const GLOBAL_FIELDS = ['transpose', 'sampleOffset', 'bpmOffset', 'includeDrums', 'chords', 'balanceChords', 'volumePresets', 'envelopePresets', 'holdLastFrame', 'maxSplitScreenHeight', 'previewHeight', 'badApplify', 'badAppleVideoPath', 'outputName', 'videoPath', 'timestampsPath', 'basePitch', 'previewLength'];
 /** Fields that do not change how the preview sounds or looks. */
 const NO_PREVIEW_FIELDS = ['outputName'];
 /** Inputs of the opened track -> key in its track settings. */
@@ -620,10 +643,67 @@ async function openSong(path) {
   await reloadSong(path);
 }
 
+/** Loading bar next to the song info; fraction null = still working on the server (moving bar). */
+function showSongLoading(text, fraction) {
+  const box = $('songLoading');
+  box.hidden = text == null;
+  if (text == null) return;
+  box.classList.toggle('indeterminate', fraction == null);
+  $('songLoadingFill').style.width = fraction == null ? '' : `${Math.round(fraction * 100)}%`;
+  $('songLoadingText').textContent = text;
+}
+
+/** Like api(), but reports how much of the response has arrived: big MIDI files make tens of MB of notes. */
+async function fetchJsonWithProgress(url, onProgress) {
+  const response = await fetch(url);
+  const total = Number(response.headers.get('content-length')) || 0;
+  if (!response.ok || !response.body) {
+    const body = await response.json().catch(() => null);
+    throw new Error(body?.error || `${response.status} ${response.statusText}`);
+  }
+
+  const reader = response.body.getReader();
+  const chunks = [];
+  let received = 0;
+  onProgress(0, total);
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    received += value.length;
+    onProgress(received, total);
+  }
+
+  const bytes = new Uint8Array(received);
+  let offset = 0;
+  for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length; }
+  return JSON.parse(new TextDecoder().decode(bytes));
+}
+
+const megabytes = bytes => `${(bytes / 1048576).toFixed(1)} MB`;
+let songLoadId = 0;
+
 async function reloadSong(path) {
+  const loadId = ++songLoadId;
+  const stale = () => loadId !== songLoadId;
   try {
-    song = await api(`/api/midi?path=${encodeURIComponent(path)}&includeDrums=${settings.includeDrums}`);
+    showSongLoading('Reading MIDI file…', null);
+    const loaded = await fetchJsonWithProgress(
+      `/api/midi?path=${encodeURIComponent(path)}&includeDrums=${settings.includeDrums}`,
+      (received, total) => {
+        if (stale()) return;
+        if (total > 0) showSongLoading(`Loading notes… ${megabytes(received)} / ${megabytes(total)}`, received / total);
+        else showSongLoading(`Loading notes… ${megabytes(received)}`, null);
+      });
+    if (stale()) return;
+    // Let the browser paint the message before the (possibly long) drawing of millions of notes.
+    showSongLoading('Drawing tracks…', 1);
+    await new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve)));
+    if (stale()) return;
+    song = loaded;
   } catch (error) {
+    if (stale()) return;
+    showSongLoading(null);
     song = null;
     $('songInfo').textContent = error.message;
     $('trackDetailHolder').appendChild($('trackDetail'));
@@ -645,6 +725,7 @@ async function reloadSong(path) {
   renderTracks();
   updateTimeline();
   saveSettings();
+  showSongLoading(null);
 }
 
 function fillGlobalFields() {
@@ -1416,6 +1497,7 @@ async function startRender(preview, auto = false) {
     balanceChords: settings.chords && settings.balanceChords,
     holdLastFrame: settings.holdLastFrame,
     maxSplitScreenHeight: Number(settings.maxSplitScreenHeight),
+    previewHeight: Number(settings.previewHeight),
     badApplify: settings.badApplify,
     badAppleVideoPath: settings.badAppleVideoPath,
     previewLength: previewSeconds(),
