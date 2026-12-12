@@ -6,6 +6,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <RootNamespace>Midi2Vidi</RootNamespace>
+    <!-- The GUI's npm packages and build output are not part of the C# project (thousands of files). -->
+    <DefaultItemExcludes>$(DefaultItemExcludes);gui-src/node_modules/**;gui/dist/**</DefaultItemExcludes>
   </PropertyGroup>
 
   <ItemGroup>

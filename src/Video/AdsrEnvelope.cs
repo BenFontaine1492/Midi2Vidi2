@@ -1,5 +1,3 @@
-using System.Globalization;
-
 namespace Midi2Vidi.Video;
 
 /// <summary>
@@ -54,19 +52,6 @@ public sealed record AdsrEnvelope(double AttackSeconds, double DecaySeconds, dou
 
     /// <summary>Length of the fade after the note ends.</summary>
     public double EffectiveReleaseSeconds => Math.Max(ReleaseSeconds, MinimumFadeSeconds);
-
-    /// <summary>Parses "attack,decay,sustain,release", e.g. "0.01,0.1,0.8,0.3" (seconds, level 0..1, seconds).</summary>
-    public static AdsrEnvelope Parse(string text)
-    {
-        var parts = text.Split(',', StringSplitOptions.TrimEntries);
-        if (parts.Length != 4 || !parts.All(part => double.TryParse(part, NumberStyles.Float, CultureInfo.InvariantCulture, out _)))
-        {
-            throw new ArgumentException($"An envelope is written as attack,decay,sustain,release, e.g. 0.01,0.1,0.8,0.3 (got '{text}').");
-        }
-
-        var values = parts.Select(part => double.Parse(part, NumberStyles.Float, CultureInfo.InvariantCulture)).ToArray();
-        return new AdsrEnvelope(values[0], values[1], values[2], values[3]).Validated();
-    }
 
     public override string ToString() =>
         $"attack {AttackSeconds * 1000:0.#} ms, decay {DecaySeconds * 1000:0.#} ms, "

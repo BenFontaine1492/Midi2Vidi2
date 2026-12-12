@@ -5,3 +5,5 @@ output/
 tools/ffmpeg/
 midiFiles
 recordings/
+gui/dist/
+gui-src/node_modules/

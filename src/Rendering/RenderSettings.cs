@@ -38,7 +38,7 @@ public sealed class RenderSettings
     /// <summary>Seconds added to every recording's start time (positive = later, skips the pick attack).</summary>
     public double SampleOffsetSeconds { get; set; }
 
-    public bool IncludeDrums { get; set; }
+    public bool IncludeDrums { get; set; } = true;
 
     /// <summary>
     /// Chord mode: the picture still shows the highest note, but every note that is played can be heard.
@@ -103,18 +103,6 @@ public sealed record NoteExclusion(int TrackIndex, int PitchClass, int? Octave, 
     /// <summary>MIDI 60 = C4, matching the note names in the track list.</summary>
     public bool Matches(int pitch) =>
         pitch % 12 == PitchClass && (Octave is null || pitch / 12 - 1 == Octave);
-
-    /// <summary>Parses "&lt;track&gt;=&lt;note&gt;", e.g. "0=G3", "0=F#2", "1=Bb", "2=G".</summary>
-    public static NoteExclusion Parse(string entry)
-    {
-        var parts = entry.Split('=');
-        if (parts.Length != 2 || !int.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out var trackIndex))
-        {
-            throw new ArgumentException($"Excluded notes are written as <track>=<note>, e.g. 0=G3 (got '{entry}').");
-        }
-
-        return Parse(trackIndex, parts[1]);
-    }
 
     /// <summary>Parses a note name for one track, e.g. "G3", "F#2", "Bb" or "G".</summary>
     public static NoteExclusion Parse(int trackIndex, string note)

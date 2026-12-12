@@ -1,7 +1,10 @@
 namespace Midi2Vidi.Rendering;
 
-/// <summary>How far a render is: 0..1 overall, and the step it is working on.</summary>
-public sealed record RenderProgressSnapshot(double Fraction, string Stage);
+/// <summary>How far a render is: 0..1 overall, the step it is working on, and how far each planned step is.</summary>
+public sealed record RenderProgressSnapshot(double Fraction, string Stage, IReadOnlyList<RenderStepSnapshot> Steps);
+
+/// <summary>One planned step of a render and how far it is (0..1).</summary>
+public sealed record RenderStepSnapshot(string Label, double Fraction);
 
 /// <summary>
 /// Tracks the progress of one render for a progress bar. The pipeline plans its steps up front, each with a weight
@@ -49,14 +52,17 @@ public sealed class RenderProgress
     {
         lock (gate)
         {
+            var stepSnapshots = steps
+                .Select(step => new RenderStepSnapshot(step.Label, finished ? 1 : step.Fraction))
+                .ToList();
             if (finished)
             {
-                return new RenderProgressSnapshot(1, stage);
+                return new RenderProgressSnapshot(1, stage, stepSnapshots);
             }
 
             var totalWeight = steps.Sum(step => step.Weight);
             var fraction = totalWeight > 0 ? steps.Sum(step => step.Weight * step.Fraction) / totalWeight : 0;
-            return new RenderProgressSnapshot(Math.Clamp(fraction, 0, 1), stage);
+            return new RenderProgressSnapshot(Math.Clamp(fraction, 0, 1), stage, stepSnapshots);
         }
     }
 

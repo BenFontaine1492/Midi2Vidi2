@@ -1,0 +1,79 @@
+:root {
+  --m-bg: #111214;
+  --m-panel: #16171a;
+  --m-field: #1f2024;
+  --m-line: #2a2c31;
+  --m-line-strong: #34363c;
+  --m-text: #e6e6e3;
+  --m-muted: #9a9ca3;
+  --m-faint: #8a8c93;
+  --m-accent: #f2a93b;
+  --m-bad: #ff8a73;
+  --m-good: #8fd18b;
+  --m-mono: 'IBM Plex Mono', ui-monospace, monospace;
+}
+
+html, body { background: var(--m-bg); }
+/* The app fits the window: no page scrollbar (Vuetify's reset would always show one). */
+html { overflow: hidden !important; }
+
+.v-application,
+.v-application .v-btn,
+.v-application .v-field,
+.v-application .v-label,
+.v-application .v-list-item-title,
+.v-application [class*='text-'] {
+  font-family: 'IBM Plex Sans', system-ui, sans-serif;
+}
+
+.v-application { font-size: 13px; color: var(--m-text); }
+.v-application .v-btn { letter-spacing: 0; font-weight: 500; }
+.v-application .v-label { opacity: 1; color: var(--m-muted); }
+
+.mono { font-family: var(--m-mono) !important; font-variant-numeric: tabular-nums; }
+.muted { color: var(--m-muted); }
+.faint { color: var(--m-faint); font-size: 12px; }
+.bad { color: var(--m-bad); }
+.good { color: var(--m-good); }
+.accent { color: var(--m-accent); }
+
+.section-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.overline {
+  color: var(--m-muted);
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+
+.panel-border-right { border-right: 1px solid var(--m-line); }
+.panel-border-left { border-left: 1px solid var(--m-line); }
+.panel-border-bottom { border-bottom: 1px solid var(--m-line); }
+.panel-border-top { border-top: 1px solid var(--m-line); }
+
+/* Fields read better a little lighter than the page. */
+.v-application .v-field--variant-outlined { background: var(--m-field); }
+
+video { display: block; background: #000; }
+
+kbd {
+  font-family: var(--m-mono);
+  font-size: 11px;
+  border: 1px solid var(--m-line-strong);
+  border-radius: 3px;
+  padding: 0 4px;
+}
+
+/* Scrollbars: amber, so they are not missed on the dark surfaces. */
+* { scrollbar-color: var(--m-accent) #1b1c20; }         /* Firefox: thumb, track */
+::-webkit-scrollbar { width: 12px; height: 12px; }       /* Chrome, Edge */
+::-webkit-scrollbar-track { background: #1b1c20; }
+::-webkit-scrollbar-thumb { background: var(--m-accent); border: 3px solid #1b1c20; border-radius: 6px; min-height: 32px; }
+::-webkit-scrollbar-thumb:hover { background: #ffc56b; }
+::-webkit-scrollbar-thumb:active { background: #ffd48f; }
+::-webkit-scrollbar-corner { background: #1b1c20; }
+::-webkit-scrollbar-button { display: none; }

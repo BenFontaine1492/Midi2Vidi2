@@ -6,6 +6,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
+using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Midi2Vidi.Midi;
@@ -15,7 +16,8 @@ using Midi2Vidi.Video;
 namespace Midi2Vidi.Gui;
 
 /// <summary>
-/// A small local web server for the browser GUI (gui/index.html). It only listens on 127.0.0.1.
+/// A small local web server for the browser GUI. The GUI is a Vue app in gui-src/, built into gui/dist/
+/// (`make gui`). The server only listens on 127.0.0.1.
 /// </summary>
 public static class GuiServer
 {
@@ -62,7 +64,15 @@ public static class GuiServer
         builder.WebHost.UseUrls($"http://127.0.0.1:{port}");
         var app = builder.Build();
 
-        app.MapGet("/", () => Results.File(Path.Combine(projectDirectory, "gui", "index.html"), "text/html; charset=utf-8"));
+        var guiDirectory = Path.Combine(projectDirectory, "gui", "dist");
+        app.MapGet("/", () => File.Exists(Path.Combine(guiDirectory, "index.html"))
+            ? Results.File(Path.Combine(guiDirectory, "index.html"), "text/html; charset=utf-8")
+            : Results.Content(GuiMissingPage, "text/html; charset=utf-8"));
+        if (Directory.Exists(guiDirectory))
+        {
+            // The built scripts, styles and fonts of the GUI.
+            app.UseStaticFiles(new StaticFileOptions { FileProvider = new PhysicalFileProvider(guiDirectory) });
+        }
 
         app.MapGet("/api/files", () => Results.Ok(new { midiFiles = ListMidiFiles(projectDirectory) }));
 
@@ -222,6 +232,23 @@ public static class GuiServer
             return Results.File(fullPath, contentType, enableRangeProcessing: true);
         }));
 
+        // The sound of a recording as mono 16-bit samples, for drawing its waveform in the GUI.
+        app.MapGet("/api/recording-audio", async (string path, CancellationToken cancellationToken) =>
+        {
+            try
+            {
+                var fullPath = ResolveProjectFile(path, projectDirectory);
+                var file = await RecordingAudioAsync(fullPath, projectDirectory, cancellationToken);
+                return file is null
+                    ? Results.BadRequest(new { error = "The video has no audio track." })
+                    : Results.File(file, "application/octet-stream");
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                return Results.BadRequest(new { error = exception.Message });
+            }
+        });
+
         app.MapGet("/api/timestamps", (string path) => Guarded(() =>
         {
             var fullPath = ResolveTimestampsPath(path, projectDirectory);
@@ -299,6 +326,31 @@ public static class GuiServer
                 ? Results.File(path, "video/mp4", enableRangeProcessing: true)
                 : Results.NotFound());
 
+        // Finished videos in output/, newest first, for the Output page.
+        app.MapGet("/api/outputs", () =>
+        {
+            var directory = Path.Combine(projectDirectory, "output");
+            var files = Directory.Exists(directory)
+                ? new DirectoryInfo(directory).EnumerateFiles("*.mp4")
+                    .OrderByDescending(file => file.LastWriteTimeUtc)
+                    .Select(file => new { name = file.Name, bytes = file.Length, modified = file.LastWriteTimeUtc })
+                    .ToList<object>()
+                : new List<object>();
+            return Results.Ok(new { files });
+        });
+
+        app.MapGet("/api/output-file", (string name) =>
+        {
+            // Only a plain file name: nothing outside output/ can be read.
+            if (name != Path.GetFileName(name) || !name.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase))
+            {
+                return Results.BadRequest(new { error = "Invalid file name." });
+            }
+
+            var path = Path.Combine(projectDirectory, "output", name);
+            return File.Exists(path) ? Results.File(path, "video/mp4", enableRangeProcessing: true) : Results.NotFound();
+        });
+
         app.MapPost("/api/open-output-folder", () =>
         {
             var folder = job.OutputFolder;
@@ -309,6 +361,53 @@ public static class GuiServer
 
         return app;
     }
+
+    /// <summary>Sample rate of /api/recording-audio: 0.125 ms per sample is plenty to place a note start.</summary>
+    public const int WaveformSampleRate = 8000;
+
+    /// <summary>
+    /// Extracts the sound of a video once as mono s16le at <see cref="WaveformSampleRate"/>, cached in
+    /// .cache/waveforms/ by path, size and date, so a changed file is read again. Null if it has no sound.
+    /// </summary>
+    private static async Task<string?> RecordingAudioAsync(string videoPath, string projectDirectory, CancellationToken cancellationToken)
+    {
+        var info = new FileInfo(videoPath);
+        var key = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+            Encoding.UTF8.GetBytes($"{info.FullName}|{info.Length}|{info.LastWriteTimeUtc.Ticks}|{WaveformSampleRate}")))[..24];
+        var directory = Path.Combine(projectDirectory, ".cache", "waveforms");
+        var cached = Path.Combine(directory, key + ".s16");
+        if (File.Exists(cached)) return cached;
+
+        await FFmpeg.EnsureInstalledAsync();
+        var media = await FFmpeg.ProbeAsync(videoPath, cancellationToken);
+        if (!media.HasAudio) return null;
+
+        Directory.CreateDirectory(directory);
+        var temporary = cached + $".{Guid.NewGuid():N}.tmp";
+        try
+        {
+            await FFmpeg.RunAsync(new[]
+            {
+                "-i", videoPath, "-vn", "-ac", "1", "-ar", WaveformSampleRate.ToString(FFmpeg.Invariant),
+                "-f", "s16le", temporary,
+            }, cancellationToken);
+            File.Move(temporary, cached, overwrite: true);
+        }
+        finally
+        {
+            FFmpeg.TryDelete(temporary);
+        }
+        return cached;
+    }
+
+    private const string GuiMissingPage = """
+        <!doctype html><html lang="en"><meta charset="utf-8"><title>Midi2Vidi2</title>
+        <body style="font-family: system-ui, sans-serif; background: #111214; color: #e6e6e3; padding: 40px">
+        <h1>The GUI is not built yet</h1>
+        <p>Stop the app (Ctrl+C), then run <code>make startup</code>, or build the GUI once with
+        <code>make gui</code> (or <code>npm install</code> and <code>npm run build</code> in <code>gui-src</code>).</p>
+        </body></html>
+        """;
 
     private static IResult Guarded(Func<IResult> action)
     {
@@ -450,7 +549,7 @@ public sealed record RenderRequest(
     int Transpose = 0,
     double SampleOffset = 0,
     double BpmOffset = 0,
-    bool IncludeDrums = false,
+    bool IncludeDrums = true,
     string? OutputName = null,
     string? VideoPath = null,
     string? TimestampsPath = null,
