@@ -40,6 +40,17 @@ public sealed class NoteExtractor
         return summaries;
     }
 
+    /// <summary>
+    /// The General MIDI instrument (program 0..127) the track starts with, or null when it sets none.
+    /// Program changes on the drum channel select drum kits, not instruments, and are ignored.
+    /// </summary>
+    public int? FirstProgram(int trackIndex) =>
+        midiFile.Tracks[trackIndex].MidiEvents
+            .Where(midiEvent => midiEvent.MidiEventType == MidiEventType.ProgramChange && midiEvent.Channel != DrumChannel)
+            .OrderBy(midiEvent => midiEvent.Time)
+            .Select(midiEvent => (int?)midiEvent.Arg2)
+            .FirstOrDefault();
+
     public List<NoteEvent> ExtractNotes(int trackIndex, bool includeDrums = false)
     {
         var track = midiFile.Tracks[trackIndex];

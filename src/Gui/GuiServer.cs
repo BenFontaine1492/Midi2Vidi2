@@ -89,6 +89,8 @@ public static class GuiServer
                             ? $"{NoteNames.ToName(track.LowestPitch)}..{NoteNames.ToName(track.HighestPitch)}"
                             : "",
                         channels = track.Channels,
+                        // General MIDI instrument (0..127) or null: names unnamed tracks and picks their preset.
+                        program = song.Extractor.FirstProgram(track.TrackIndex),
                         // Counted even when drums are switched off, so the GUI can mark drum tracks either way.
                         drumNotes = allNotes.Count(DrumMixer.IsDrum),
                         // [start, end, pitch] per note, in seconds of the original tempo.
