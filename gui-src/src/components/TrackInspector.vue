@@ -7,6 +7,7 @@ import { formatMilliseconds, parseExclusions } from '../lib/music';
 import { resetHandChanges, selectTrack, selectedTrack, song, state, trackSettings } from '../store';
 import EnvelopeGraph from './EnvelopeGraph.vue';
 import TrackName from './TrackName.vue';
+import TrackRecording from './TrackRecording.vue';
 
 const track = selectedTrack;
 const s = computed(() => track.value ? trackSettings(track.value.index) : null);
@@ -95,6 +96,8 @@ const formatEnvelope = (key: keyof Envelope, value: number) =>
       </div>
       <v-btn :icon="mdiClose" variant="text" size="small" title="Close" @click="selectTrack(null)" />
     </div>
+
+    <TrackRecording v-if="!track.drumOnly" :track="track" />
 
     <div class="field">
       <div class="label-row">

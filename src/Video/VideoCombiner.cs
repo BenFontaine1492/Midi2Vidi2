@@ -43,10 +43,14 @@ public static class VideoCombiner
     /// The whole video must fit into a 16:9 box this many pixels high (1080 = 1920x1080); the tiles are scaled down
     /// to fit. 0 = no limit: every tile keeps the size of the track videos.
     /// </param>
+    /// <param name="frameRate">
+    /// Brings every tile to this frame rate (e.g. "30/1"), for track videos from recordings with different frame
+    /// rates. Null = the track videos already share one.
+    /// </param>
     public static async Task CombineAsync(
         IReadOnlyList<string> trackVideoPaths, IReadOnlyList<double> volumes, int tileWidth, int tileHeight,
         string outputPath, CancellationToken cancellationToken = default,
-        double durationSeconds = 0, Action<double>? onProgress = null, int maxHeight = 0)
+        double durationSeconds = 0, Action<double>? onProgress = null, int maxHeight = 0, string? frameRate = null)
     {
         var count = trackVideoPaths.Count;
         if (count < 2)
@@ -76,11 +80,16 @@ public static class VideoCombiner
         // xstack stops the whole picture as soon as its shortest input ends (and padding the inputs with tpad made
         // ffmpeg hang there), so every track video must already last until the end of the song: the render
         // pipeline pads them with a pause. Each tile is scaled first, so the big full-size grid is never built.
-        var tileFilters = scaled
-            ? string.Concat(Enumerable.Range(0, count)
-                .Select(index => $"[{index}:v]scale={tileWidth}:{tileHeight}:flags=area,setsar=1[v{index}];"))
+        var tileFilterChain = string.Join(",", new[]
+        {
+            frameRate is null ? null : $"fps={frameRate}",
+            scaled ? $"scale={tileWidth}:{tileHeight}:flags=area,setsar=1" : null,
+        }.Where(filter => filter is not null));
+        var filtered = tileFilterChain.Length > 0;
+        var tileFilters = filtered
+            ? string.Concat(Enumerable.Range(0, count).Select(index => $"[{index}:v]{tileFilterChain}[v{index}];"))
             : "";
-        var videoInputs = string.Concat(Enumerable.Range(0, count).Select(index => scaled ? $"[v{index}]" : $"[{index}:v]"));
+        var videoInputs = string.Concat(Enumerable.Range(0, count).Select(index => filtered ? $"[v{index}]" : $"[{index}:v]"));
         var volumeFilters = string.Concat(Enumerable.Range(0, count)
             .Select(index => $"[{index}:a]volume={FFmpeg.Format(volumes[index])}[a{index}];"));
         var audioInputs = string.Concat(Enumerable.Range(0, count).Select(index => $"[a{index}]"));

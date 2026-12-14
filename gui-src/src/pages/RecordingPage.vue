@@ -1,9 +1,10 @@
 <script setup lang="ts">
-// The instrument recording used for every MIDI file: the video, and the timestamps where each note starts.
+// The instrument recordings, shared by all MIDI files: a list on the left, and the open one's video and the
+// timestamps where each note starts. Tracks pick their recording on the Arrange page.
 // A note start is placed on the waveform: the zoom shows the sound around the selected note, and its amber line is
 // dragged onto the point where the sound begins.
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
-import { mdiAlertCircleOutline, mdiCheck, mdiContentSave, mdiPlay, mdiRefresh, mdiUpload, mdiWaveform } from '@mdi/js';
+import { mdiAlertCircleOutline, mdiCheck, mdiContentSave, mdiPlay, mdiPlus, mdiRefresh, mdiUpload, mdiWaveform } from '@mdi/js';
 import WaveOverview from '../components/WaveOverview.vue';
 import WaveZoom from '../components/WaveZoom.vue';
 import { postJson, uploadWithProgress } from '../lib/api';
@@ -13,19 +14,62 @@ import {
 } from '../lib/timestamps';
 import { MAX_SPAN, MIN_SPAN, type Waveform, findNoteStart, loadWaveform } from '../lib/waveform';
 import {
-  confirmDialog, loadTimestamps, loadVideoList, recordingSummary, saveTimestamps, settings, state,
+  addRecording, confirmDialog, currentRecording, loadTimestamps, loadVideoList, makeDefaultRecording, recordingFacts,
+  recordingSummary, removeRecording, saveTimestamps, song, state, trackRecording, usedTracks,
 } from '../store';
+import { FAMILY_ORDER } from '../lib/instruments';
 
-const s = computed(() => settings());
+/** The recording open in the editor. */
+const rec = computed(() => currentRecording.value);
 const ts = state.timestamps;
 
 loadTimestamps();
+
+// ---------- the library ----------
+
+const INSTRUMENTS = [
+  { title: 'none (chosen by hand only)', value: '' },
+  ...FAMILY_ORDER.filter(family => family !== 'Percussion').map(family => ({ title: family, value: family })),
+];
+
+/** One line per recording: its file, whether it is ready, and the tracks of the open song that play from it. */
+const library = computed(() => state.recordings.map((recording, index) => {
+  const users = usedTracks.value.filter(t => !t.drumOnly && trackRecording(t).recording?.id === recording.id);
+  return {
+    recording,
+    isDefault: index === 0,
+    facts: recordingFacts(recording),
+    usedBy: song.value ? (users.length ? `used by ${users.map(t => t.name).join(', ')}` : 'not used in this song') : '',
+  };
+}));
+
+async function openRecording(id: string) {
+  if (id === rec.value.id) return;
+  if (ts.dirty && !await confirmDialog('Discard the unsaved timestamps of this recording?')) return;
+  state.selectedRecording = id;
+  uploadStatus.value = detectStatus.value = '';
+  warnings.value = [];
+  loadTimestamps(true);
+}
+
+function onAddRecording() {
+  openRecording(addRecording().id);
+}
+
+async function onRemoveRecording() {
+  const users = library.value.find(entry => entry.recording.id === rec.value.id)?.usedBy;
+  if (!await confirmDialog(`Remove the recording "${rec.value.name}" from the list? Its video and timestamps file stay`
+    + ` on disk.${users?.startsWith('used') ? ` Tracks that play from it (${users.slice(8)}) go back to automatic.` : ''}`)) return;
+  ts.dirty = false;
+  removeRecording(rec.value.id);
+  loadTimestamps(true);
+}
 
 // ---------- video ----------
 
 const player = ref<HTMLVideoElement>();
 const recordingUrl = computed(() => {
-  const path = (s.value.videoPath || '').trim();
+  const path = (rec.value.videoPath || '').trim();
   return path ? `/api/recording?path=${encodeURIComponent(path)}` : '';
 });
 const currentTime = ref(0);
@@ -80,7 +124,7 @@ const wave = shallowRef<Waveform | null>(null);
 const waveMessage = ref('');
 let waveLoad = 0;
 
-watch(() => (s.value.videoPath || '').trim(), async path => {
+watch(() => (rec.value.videoPath || '').trim(), async path => {
   const id = ++waveLoad;
   wave.value = null;
   waveMessage.value = path ? 'Reading the sound of the recording…' : '';
@@ -112,11 +156,15 @@ async function uploadVideo() {
       `/api/upload-video?name=${encodeURIComponent(file.name)}`, file,
       fraction => { uploadStatus.value = `Uploading ${file.name}… ${Math.round(fraction * 100)} %`; });
     uploadStatus.value = `Uploaded to ${result.path} (${result.durationSeconds.toFixed(1)} s${result.hasAudio ? '' : ', no audio!'})`;
-    s.value.videoPath = result.path;
+    // A recording that still has its made-up name is named after its first video.
+    if (!rec.value.videoPath.trim() && /^Recording \d+$/.test(rec.value.name)) {
+      rec.value.name = file.name.replace(/\.[^.]+$/, '');
+    }
+    rec.value.videoPath = result.path;
     // A new recording needs its own timestamps: suggest a file next to it, unless one is being edited.
     if (!ts.dirty) {
-      s.value.timestampsPath = result.path.replace(/\.[^./]+$/, '') + '_timestamps.txt';
-      timestampsPathField.value = s.value.timestampsPath;
+      rec.value.timestampsPath = result.path.replace(/\.[^./]+$/, '') + '_timestamps.txt';
+      timestampsPathField.value = rec.value.timestampsPath;
       loadTimestamps(true);
     }
     loadVideoList();
@@ -129,17 +177,17 @@ async function uploadVideo() {
 
 // ---------- timestamps file ----------
 
-const timestampsPathField = ref(s.value.timestampsPath);
-watch(() => s.value.timestampsPath, path => { timestampsPathField.value = path; });
+const timestampsPathField = ref(rec.value.timestampsPath);
+watch(() => rec.value.timestampsPath, path => { timestampsPathField.value = path; });
 
 async function applyTimestampsPath() {
   const path = timestampsPathField.value.trim();
-  if (path === s.value.timestampsPath) return;
+  if (path === rec.value.timestampsPath) return;
   if (ts.dirty && !await confirmDialog('Discard the unsaved timestamps?')) {
-    timestampsPathField.value = s.value.timestampsPath;
+    timestampsPathField.value = rec.value.timestampsPath;
     return;
   }
-  s.value.timestampsPath = path;
+  rec.value.timestampsPath = path;
   ts.dirty = false;
   loadTimestamps(true);
 }
@@ -168,7 +216,7 @@ const timeOf = (index: number) => {
 };
 
 const markers = computed(() => rows.value.map((entry, index) => ({ time: timeOf(index), status: entry.status })));
-const selectedNote = computed(() => noteName(Math.round(s.value.basePitch || 0) + selected.value));
+const selectedNote = computed(() => noteName(Math.round(rec.value.basePitch || 0) + selected.value));
 /** The start of the selected note: the amber line. Null while it has no time yet. */
 const line = computed(() => timeOf(selected.value));
 const others = computed(() => markers.value.filter((_, index) => index !== selected.value)
@@ -360,7 +408,7 @@ const detectStatus = ref('');
 const warnings = ref<string[]>([]);
 
 async function detect() {
-  const videoPath = (s.value.videoPath || '').trim();
+  const videoPath = (rec.value.videoPath || '').trim();
   if (!videoPath) { detectStatus.value = 'Choose or upload a video first.'; return; }
   if (ts.text.trim() && !await confirmDialog('Replace the timestamps with the detected ones?')) return;
   detecting.value = true;
@@ -370,7 +418,7 @@ async function detect() {
     const result = await postJson<{ text: string; basePitch: number | null; found: number; missing: number; warnings: string[] }>(
       '/api/detect-timestamps', { videoPath, sensitivity: sensitivity.value });
     setText(result.text);
-    if (result.basePitch !== null) s.value.basePitch = result.basePitch;
+    if (result.basePitch !== null) rec.value.basePitch = result.basePitch;
     detectStatus.value = `Found ${result.found} note(s)`
       + (result.basePitch !== null ? `, first note ${noteName(result.basePitch)}` : '')
       + (result.missing ? `, ${result.missing} missing` : '')
@@ -392,9 +440,42 @@ const statusColor = { ok: 'var(--m-good)', check: 'var(--m-accent)', missing: 'v
 
 <template>
   <div class="page">
+    <aside class="library panel-border-right" aria-label="Recordings">
+      <div class="library-head">
+        <span class="overline">Recordings</span>
+        <span class="spacer" />
+        <v-btn size="small" :prepend-icon="mdiPlus" @click="onAddRecording">Add</v-btn>
+      </div>
+      <div class="library-list">
+        <button v-for="entry in library" :key="entry.recording.id" type="button" class="library-item"
+          :class="{ selected: entry.recording.id === rec.id }" @click="openRecording(entry.recording.id)">
+          <span class="item-name">
+            {{ entry.recording.name || '(no name)' }}
+            <span v-if="entry.isDefault" class="faint">· default</span>
+          </span>
+          <span class="mono item-file">{{ entry.recording.videoPath || 'no video yet' }}</span>
+          <span class="item-facts" :class="entry.facts.ok ? 'good' : 'accent'">{{ entry.facts.text }}</span>
+          <span v-if="entry.usedBy" class="item-used faint">{{ entry.usedBy }}</span>
+        </button>
+      </div>
+      <div class="library-detail panel-border-top">
+        <v-text-field v-model="rec.name" label="Name" />
+        <v-select v-model="rec.instrument" :items="INSTRUMENTS" label="Instrument"
+          hint="Tracks of this instrument play from this recording when their recording is “auto”" persistent-hint />
+        <div class="d-flex ga-2">
+          <v-btn size="small" variant="text" :disabled="state.recordings[0]?.id === rec.id"
+            title="Play every track whose instrument no recording matches" @click="makeDefaultRecording(rec.id)">
+            Make default
+          </v-btn>
+          <v-spacer />
+          <v-btn size="small" variant="text" :disabled="state.recordings.length <= 1" @click="onRemoveRecording">Remove</v-btn>
+        </div>
+      </div>
+    </aside>
+
     <section class="left">
       <div class="top">
-        <v-combobox v-model="s.videoPath" :items="state.videos" label="Instrument video" class="video-select" />
+        <v-combobox v-model="rec.videoPath" :items="state.videos" label="Instrument video" class="video-select" />
         <v-btn height="40" :prepend-icon="mdiUpload" :loading="uploading" title="Upload a video of your instrument"
           @click="videoInput?.click()">Upload</v-btn>
         <input ref="videoInput" type="file" accept="video/*" hidden @change="uploadVideo">
@@ -422,7 +503,7 @@ const statusColor = { ok: 'var(--m-good)', check: 'var(--m-accent)', missing: 'v
           <span v-if="recordingUrl" class="caption mono">frame at {{ currentTime.toFixed(3) }} s</span>
         </div>
         <div class="editing-info">
-          <span class="overline">Editing</span>
+          <span class="overline">Editing · {{ rec.name }}</span>
           <span v-if="rows.length" class="editing-title">
             {{ selectedNote }}
             <span class="mono accent">{{ line === null ? 'no time yet' : `${line.toFixed(3)} s` }}</span>
@@ -481,8 +562,8 @@ const statusColor = { ok: 'var(--m-good)', check: 'var(--m-accent)', missing: 'v
         <v-text-field v-model="timestampsPathField" label="Timestamps file" hint="A .txt file in the project folder; a new name creates it"
           @update:focused="(focused: boolean) => !focused && applyTimestampsPath()"
           @keydown.enter="($event.target as HTMLInputElement).blur()" />
-        <v-text-field v-model.number="s.basePitch" type="number" label="First recorded note" style="max-width: 150px"
-          :suffix="noteName(Math.round(s.basePitch || 0))" />
+        <v-text-field v-model.number="rec.basePitch" type="number" label="First recorded note" style="max-width: 150px"
+          :suffix="noteName(Math.round(rec.basePitch || 0))" />
       </div>
 
       <div class="d-flex align-center ga-2 mt-3">
@@ -503,7 +584,7 @@ const statusColor = { ok: 'var(--m-good)', check: 'var(--m-accent)', missing: 'v
       <div v-if="view === 'list'" class="rows mt-2">
         <div v-for="(entry, index) in rows" :key="entry.rowIndex" class="row" :class="{ selected: index === selected }"
           @click="select(index)">
-          <span class="mono note">{{ noteName(Math.round(s.basePitch || 0) + index) }}</span>
+          <span class="mono note">{{ noteName(Math.round(rec.basePitch || 0) + index) }}</span>
           <input class="mono time-input" :value="entry.row.time" placeholder="missing" spellcheck="false"
             @focus="select(index)" @change="setRowTime(entry.rowIndex, ($event.target as HTMLInputElement).value)">
           <v-icon :icon="statusIcon[entry.status]" size="16" :style="{ color: statusColor[entry.status] }" :title="entry.message || 'OK'" />
@@ -534,8 +615,26 @@ const statusColor = { ok: 'var(--m-good)', check: 'var(--m-accent)', missing: 'v
 </template>
 
 <style scoped>
-.page { display: grid; grid-template-columns: minmax(0, 1fr) clamp(420px, 26vw, 600px); grid-template-rows: minmax(0, 1fr); min-height: 0; overflow: hidden; }
+.page {
+  display: grid; grid-template-columns: clamp(240px, 16vw, 320px) minmax(0, 1fr) clamp(380px, 24vw, 560px);
+  grid-template-rows: minmax(0, 1fr); min-height: 0; overflow: hidden;
+}
 .small { font-size: 12px; }
+
+/* Library: the list scrolls; the open recording's name and instrument stay below it. */
+.library { background: var(--m-panel); display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+.library-head { display: flex; align-items: center; gap: 8px; padding: 12px 12px 8px 16px; }
+.library-list { flex: 1 1 0; min-height: 60px; overflow-y: auto; }
+.library-item {
+  display: flex; flex-direction: column; gap: 2px; width: 100%; padding: 8px 16px; text-align: left;
+  color: var(--m-text); border-bottom: 1px solid var(--m-line); cursor: pointer;
+}
+.library-item:hover { background: rgba(255, 255, 255, 0.03); }
+.library-item.selected { background: var(--m-field); box-shadow: inset 2px 0 0 var(--m-accent); }
+.item-name { font-weight: 500; }
+.item-file { font-size: 11px; color: var(--m-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.item-facts, .item-used { font-size: 11px; }
+.library-detail { flex: none; display: flex; flex-direction: column; gap: 10px; padding: 12px 16px; }
 .spacer { flex: 1; }
 
 /* Left: everything fits the window; the zoom takes the height that is left. */

@@ -528,7 +528,7 @@ public sealed record DetectRequest(string VideoPath, double Sensitivity = 0.5);
 /// <summary>New content of a timestamps file, edited in the GUI.</summary>
 public sealed record TimestampsRequest(string Path, string? Text);
 
-/// <summary>Per-track choices from the GUI.</summary>
+/// <summary>Per-track choices from the GUI. Without a video and timestamps the track uses the request's recording.</summary>
 public sealed record TrackRequest(
     int Index,
     int Transpose = 0,
@@ -538,7 +538,10 @@ public sealed record TrackRequest(
     double Decay = 0,
     double Sustain = 1,
     double Release = 0,
-    bool HidePicture = false);
+    bool HidePicture = false,
+    string? VideoPath = null,
+    string? TimestampsPath = null,
+    int? BasePitch = null);
 
 /// <summary>A render started from the GUI: either a 15 second preview or the full video.</summary>
 public sealed record RenderRequest(
@@ -615,6 +618,12 @@ public sealed record RenderRequest(
             if (track.HidePicture)
             {
                 settings.HiddenTracks.Add(track.Index);
+            }
+
+            if (!string.IsNullOrWhiteSpace(track.VideoPath) && !string.IsNullOrWhiteSpace(track.TimestampsPath))
+            {
+                settings.TrackRecordings[track.Index] = new RecordingSource(
+                    track.VideoPath.Trim(), track.TimestampsPath.Trim(), track.BasePitch ?? settings.BasePitch);
             }
 
             settings.TrackEnvelopes[track.Index] =

@@ -17,6 +17,15 @@ public sealed class RenderSettings
     /// <summary>MIDI pitch of the first recorded note in the video (62 = D4).</summary>
     public int BasePitch { get; set; } = 62;
 
+    /// <summary>
+    /// The recording a track plays from, per track index. Tracks without an entry use <see cref="VideoPath"/>,
+    /// <see cref="TimestampsPath"/> and <see cref="BasePitch"/>.
+    /// </summary>
+    public Dictionary<int, RecordingSource> TrackRecordings { get; } = new();
+
+    public RecordingSource RecordingFor(int trackIndex) =>
+        TrackRecordings.GetValueOrDefault(trackIndex) ?? new RecordingSource(VideoPath, TimestampsPath, BasePitch);
+
     /// <summary>Extra semitones per track index, added on top of <see cref="Transpose"/>.</summary>
     public Dictionary<int, int> TrackTransposes { get; } = new();
 
@@ -91,6 +100,12 @@ public sealed class RenderSettings
     /// </summary>
     public int PreviewHeight { get; set; } = 240;
 }
+
+/// <summary>
+/// An instrument recording: a video of every note played once, the timestamps where each note starts, and the MIDI
+/// pitch of the first note. Tracks with equal recordings share their clips.
+/// </summary>
+public sealed record RecordingSource(string VideoPath, string TimestampsPath, int BasePitch);
 
 /// <summary>A note to remove from one track: an exact note like "G3", or a note name like "G" for all octaves.</summary>
 public sealed record NoteExclusion(int TrackIndex, int PitchClass, int? Octave, string Text)

@@ -3,7 +3,10 @@
 import { computed } from 'vue';
 import { isEnvelopeOff } from '../lib/instruments';
 import { parseExclusions } from '../lib/music';
-import { type Track, selectTrack, song, state, trackSettings, usableTracks, usedTracks } from '../store';
+import { mdiVideoOutline } from '@mdi/js';
+import {
+  type Track, recordingFacts, selectTrack, song, state, trackRecording, trackSettings, usableTracks, usedTracks,
+} from '../store';
 import TrackName from './TrackName.vue';
 
 const listed = computed(() => song.value ? song.value.tracks.filter(t => !t.hidden) : []);
@@ -32,6 +35,14 @@ function meta(track: Track) {
   return { text: parts.join(' · '), bad: !!exclusionsBad };
 }
 
+/** Which recording plays the track; only shown once there is more than one recording to choose from. */
+function recordingLine(track: Track) {
+  if (state.recordings.length < 2 || track.drumOnly || track.noteCount === 0) return null;
+  const { recording, auto } = trackRecording(track);
+  if (!recording) return null;
+  return { text: `${recording.name}${auto ? ' · auto' : ''}`, ok: recordingFacts(recording).ok };
+}
+
 function onRowClick(track: Track) {
   if (track.noteCount === 0) return;
   selectTrack(state.settings?.selectedTrack === track.index ? null : track.index);
@@ -58,6 +69,10 @@ function onRowClick(track: Track) {
       <span class="text">
         <TrackName :track="track" :swatch="false" class="name" />
         <span class="mono meta" :class="{ bad: meta(track).bad }">{{ meta(track).text }}</span>
+        <span v-if="recordingLine(track)" class="recording" :class="{ accent: !recordingLine(track)!.ok }"
+          title="The recording this track plays from">
+          <v-icon :icon="mdiVideoOutline" size="13" />{{ recordingLine(track)!.text }}
+        </span>
       </span>
     </div>
     <p v-if="hiddenCount" class="hint">
@@ -86,5 +101,10 @@ function onRowClick(track: Track) {
 .name { font-weight: 500; }
 .meta { font-size: 11px; color: var(--m-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .meta.bad { color: var(--m-bad); }
+.recording {
+  display: flex; align-items: center; gap: 4px; font-size: 11px; color: var(--m-muted);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.recording.accent { color: var(--m-accent); }
 .hint { margin: 10px 16px; color: var(--m-faint); font-size: 12px; line-height: 1.5; }
 </style>

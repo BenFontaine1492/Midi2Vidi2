@@ -322,7 +322,7 @@ public sealed class VideoRenderer
             var fadeOutStart = FFmpeg.Format(Math.Max(0, Math.Min(noteSeconds, sample.LengthSeconds) - AudioFadeSeconds));
 
             // If the MIDI note is longer than the recording, freeze the last frame and pad with silence.
-            videoFilter = $"[0:v]fps={sourceInfo.FpsRational},scale={outputWidth}:{outputHeight},setsar=1,"
+            videoFilter = $"[0:v]fps={sourceInfo.FpsRational},{ScaleFilter()},setsar=1,"
                 + $"tpad=stop_mode=clone:stop_duration={clipDuration}";
             if (clip.HoldFrames > 0)
             {
@@ -370,6 +370,23 @@ public sealed class VideoRenderer
         });
 
         return arguments;
+    }
+
+    /// <summary>
+    /// Scales the source to the output size. A source of another shape (e.g. a portrait phone video in a landscape
+    /// tile) keeps its shape and gets black bars instead of being stretched.
+    /// </summary>
+    private string ScaleFilter()
+    {
+        var sourceAspect = sourceInfo.Width / (double)sourceInfo.Height;
+        var outputAspect = outputWidth / (double)outputHeight;
+        if (Math.Abs(sourceAspect / outputAspect - 1) < 0.02)
+        {
+            return $"scale={outputWidth}:{outputHeight}"; // same shape (up to rounding to even sizes)
+        }
+
+        return $"scale={outputWidth}:{outputHeight}:force_original_aspect_ratio=decrease:force_divisible_by=2,"
+            + $"pad={outputWidth}:{outputHeight}:(ow-iw)/2:(oh-ih)/2:color=black";
     }
 
     private int SecondsToFrame(double seconds) =>

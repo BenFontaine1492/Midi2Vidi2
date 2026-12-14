@@ -43,7 +43,7 @@ The app opens in your browser at `http://127.0.0.1:5180`. Keep the terminal open
 To work on the GUI itself, run `make gui-dev` (a dev server with live reload at `http://localhost:5173`) and `dotnet run` in a second terminal.
 
 ## Using the GUI
-At the top you choose the MIDI file; below it are six pages: **Arrange**, **Mixer**, **Sound**, **Video**, **Recording** and **Output**. Settings are remembered per MIDI file in the browser; the instrument recording is shared by all MIDI files.
+At the top you choose the MIDI file; below it are six pages: **Arrange**, **Mixer**, **Sound**, **Video**, **Recordings** and **Output**. Settings are remembered per MIDI file in the browser; the instrument recordings are shared by all MIDI files.
 
 ### Choose a MIDI file
 Pick a file from the list at the top. It lists the files in `midiFiles/` and `assets/`. To use a new one, click **Add MIDI file**: the file is copied into `midiFiles/` and its name is cleaned up (no spaces or special characters). Next to it you see the tempo, how many tracks are used and the length.
@@ -63,6 +63,7 @@ Next to a track's name, a small icon tells how its instrument was identified; ho
 Tracks with notes on the drum channel (10) are marked **drums** (or **drums + notes**). Tracks without notes (tempo and settings tracks) are only counted below the list. The **Changes** column sums up what differs from the defaults; "auto" marks values set by the automatic settings.
 
 **Click a track** to open its settings on the right:
+- **Recording**: the recording the track plays from. **Auto** takes the recording whose instrument matches the track's (e.g. a guitar recording for guitar tracks), else the default recording; or choose one by hand (**reset** goes back to auto). A bar compares the notes the track plays with the recorded ones, and the text below it tells which notes are moved by octaves and which ones still have no start time in the recording. With several recordings, the track list shows each track's recording under its name.
 - **Volume**: loudness in the mix (1 = unchanged, 0.6 = 40 % quieter). **Back to automatic** undoes a volume set by hand.
 - **Picture**: off = sound only: the track can be heard but takes no tile in the split screen. At least one used track must be shown.
 - **Transpose**: extra semitones for this track, on top of "Transpose all tracks".
@@ -85,7 +86,7 @@ Above the strips you can show **All** tracks, only the **Used** ones or the ones
 - **Play chords**: every note of a chord can be heard, while the picture still shows the highest note. **Balance chord volume** makes notes played together quieter, so chords are about as loud as single notes.
 - **Include drums** (on by default): play the notes on the drum channel (10) with the drum kit in `assets/drums`. Drums are only heard, they get no picture, so use at least one other track as well. The track's volume (and the velocity of each hit) sets how loud they are. A closed hi-hat cuts off a ringing open hi-hat. You can replace any file in `assets/drums` with your own sample of the same name.
 - **Sample offset**: starts each recorded note a little later, e.g. to skip the noise of the pick.
-- **Reset this song's settings** goes back to the defaults (the instrument recording is kept).
+- **Reset this song's settings** goes back to the defaults (the recordings are kept).
 
 ### Video
 - **Split-screen size**: the whole split screen must fit into this 16:9 size; the tiles are scaled down. Larger sizes take much longer to render.
@@ -96,8 +97,17 @@ Above the strips you can show **All** tracks, only the **Used** ones or the ones
 - **BadApplify**: lays a black-and-white silhouette video, like the "Bad Apple!!" shadow-art video, over your video. Wherever the silhouette is black, the colors of your video are inverted. The sound is not changed.
   - **Silhouette video**: the black-and-white video to use (default `assets/badapple.mp4`). **It is not included**: click **Upload** to add your own (it is copied into `recordings/`). It is stretched to the size of your video and starts over if it is shorter than the song.
 
-### Recording
-Which recording the video is made from; it is shared by all MIDI files. The tab shows a dot while something needs attention (no video, missing or unsaved timestamps).
+### Recordings
+The recordings the video is made from; they are shared by all MIDI files. Every used track plays from one of them (see **Recording** on the Arrange page), so a song with guitar and piano tracks can show a guitar recording and a piano recording side by side. The tab shows a dot while a recording the song uses needs attention (no video, missing or unsaved timestamps); hover it to see which.
+
+The list on the left shows every recording, whether it is ready and which tracks of the song play from it. Click one to edit it; **Add** starts a new one. Below the list:
+- **Name** and **Instrument**: tracks of this instrument family play from this recording when their recording is "auto".
+- **Make default**: the default recording (first in the list) plays every track whose instrument no recording matches.
+- **Remove**: takes the recording off the list (its files stay); its tracks go back to auto.
+
+In a split screen, every tile has the size of the first shown track's recording. A recording of another shape (e.g. a portrait phone video) keeps its shape with black bars, and one with another frame rate is converted to it.
+
+For the open recording:
 - **Video**: the recording. Click **Upload video** to use your own; it is copied into `recordings/`.
 - **Timestamps file**: a text file with the start time of every note in the recording (see below). Typing a new name creates a new file when you save.
 - **First recorded note**: the MIDI number of the lowest note in the recording (60 = C4, 62 = D4).
@@ -126,14 +136,16 @@ Rendered clips are cached in `.cache/`, so later previews and renders are faster
 
 ## Using your own instrument recording
 1. **Record** yourself playing every note once, one at a time, going up one semitone each, ideally with a short pause between the notes.
-2. Open the **Recording** page and click **Upload video**. The video is copied into `recordings/`, and a new timestamps file next to it is chosen.
+2. Open the **Recordings** page, click **Add** for a new recording (or pick the one to replace) and click **Upload video**. The video is copied into `recordings/`, and a new timestamps file next to it is chosen.
 3. Click **Detect timestamps**. The app listens to the recording and finds where each note starts:
    - Each line of the result is one note: its start time in seconds, and its name as a `#` comment (text after `#` is ignored).
    - The first note found is set as **First recorded note**.
    - Lines marked `(check: ...)` deserve a listen. A `# MISSING` line means a note was not found: replace it with that note's start time, or the following notes are matched to the wrong recordings.
    - If notes are missed, try **Sensitivity** *high*; if noise is detected as notes, try *low*.
+   - Detection covers the whole range of a piano (A0 to C8). The lowest notes of some instruments have no clear pitch: notes before the first clear one are still taken if they keep the same distance as the following notes, and are marked *check*.
 4. **Check** the result: select a note (the ones marked *check* first), listen with **Play from line**, and drag the amber line in the **Zoom** onto the start of the sound if it is off. Give a missing note its time by clicking the wave where it starts.
 5. Click **Save timestamps**. The preview is rendered again with your recording.
+6. Set its **Instrument**, so tracks of that instrument use it by themselves, or choose it under **Recording** in a track's settings.
 
 You can also write the timestamps by hand in the same editor: one start time per line, in seconds (see `assets/notesTimestamps.txt`).
 

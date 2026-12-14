@@ -222,22 +222,35 @@ public static class RenderPipeline
         cancellationToken.ThrowIfCancellationRequested();
         await FFmpeg.EnsureInstalledAsync();
 
-        var videoPath = ProjectPaths.ResolveInputPath(settings.VideoPath, projectDirectory);
-        var timestampsPath = ProjectPaths.ResolveInputPath(settings.TimestampsPath, projectDirectory);
-        var videoInfo = await FFmpeg.ProbeAsync(videoPath, cancellationToken);
-        Console.WriteLine($"Source video: {videoInfo.Width}x{videoInfo.Height} @ {videoInfo.Fps:0.###} fps, "
-            + $"{videoInfo.DurationSeconds:0.##}s, audio: {(videoInfo.HasAudio ? "yes" : "no")}");
+        // Every track plays from its own recording; tracks with the same recording share it and its clips.
+        // The first shown track's recording leads: its size and frame rate are those of the split screen.
+        var recordingOf = segmentsByTrack.ToDictionary(
+            track => track.TrackIndex, track => settings.RecordingFor(track.TrackIndex));
+        var leadRecording = recordingOf[shownTracks[0].TrackIndex];
+        var recordings = new Dictionary<RecordingSource, LoadedRecording>();
+        foreach (var recording in recordingOf.Values.Prepend(leadRecording).Distinct())
+        {
+            var videoPath = ProjectPaths.ResolveInputPath(recording.VideoPath, projectDirectory);
+            var timestampsPath = ProjectPaths.ResolveInputPath(recording.TimestampsPath, projectDirectory);
+            var info = await FFmpeg.ProbeAsync(videoPath, cancellationToken);
+            Console.WriteLine($"Recording {recording.VideoPath}: {info.Width}x{info.Height} @ {info.Fps:0.###} fps, "
+                + $"{info.DurationSeconds:0.##}s, audio: {(info.HasAudio ? "yes" : "no")}");
 
-        var sampleLibrary = new NoteSampleLibrary(
-            NoteSampleLibrary.ReadTimestampsFile(timestampsPath), videoInfo.DurationSeconds, settings.BasePitch,
-            settings.SampleOffsetSeconds);
+            var library = new NoteSampleLibrary(
+                NoteSampleLibrary.ReadTimestampsFile(timestampsPath), info.DurationSeconds, recording.BasePitch,
+                settings.SampleOffsetSeconds);
+            Console.WriteLine($"  recorded notes: {library.Samples.Count} "
+                + $"({NoteNames.ToName(library.LowestPitch)}..{NoteNames.ToName(library.HighestPitch)})");
+            recordings[recording] = new LoadedRecording(videoPath, info, library);
+        }
+
         if (settings.SampleOffsetSeconds != 0)
         {
             Console.WriteLine($"Recording start times shifted by {settings.SampleOffsetSeconds:+0.###;-0.###}s.");
         }
 
-        Console.WriteLine($"Recorded notes: {sampleLibrary.Samples.Count} "
-            + $"({NoteNames.ToName(sampleLibrary.LowestPitch)}..{NoteNames.ToName(sampleLibrary.HighestPitch)})");
+        var videoInfo = recordings[leadRecording].Info;
+        bool HasAudio(int trackIndex) => recordings[recordingOf[trackIndex]].Info.HasAudio;
 
         var outputPath = settings.OutputPath is not null
             ? Path.GetFullPath(settings.OutputPath, projectDirectory)
@@ -272,23 +285,32 @@ public static class RenderPipeline
                 + $"(tiles of {tileSize.Value.Width}x{tileSize.Value.Height}).");
         }
 
-        var renderer = new VideoRenderer(
-            videoPath, videoInfo, sampleLibrary, cacheRoot, settings.HoldLastFrame, tileSize);
+        // Every tile has the lead's size: the other recordings are rendered at it too (fitted with black bars when
+        // their shape differs), so the split screen can place them side by side.
+        var leadSize = tileSize ?? (videoInfo.Width, videoInfo.Height);
+        var renderers = recordings.ToDictionary(
+            entry => entry.Key,
+            entry => new VideoRenderer(
+                entry.Value.VideoPath, entry.Value.Info, entry.Value.Library, cacheRoot, settings.HoldLastFrame,
+                entry.Key == leadRecording ? tileSize : leadSize));
+        var leadRenderer = renderers[leadRecording];
+        VideoRenderer RendererOf(int trackIndex) => renderers[recordingOf[trackIndex]];
         if (settings.HoldLastFrame)
         {
             Console.WriteLine("Pauses between notes keep the last picture instead of turning black.");
         }
 
         var useChords = settings.ChordMode;
-        var envelopes = trackIndices.Distinct().ToDictionary(index => index, index => settings.EnvelopeFor(index).Validated());
-        if (!videoInfo.HasAudio && (useChords || envelopes.Values.Any(envelope => !envelope.IsNeutral)))
+        var envelopes = segmentsByTrack.ToDictionary(
+            track => track.TrackIndex, track => settings.EnvelopeFor(track.TrackIndex).Validated());
+        foreach (var index in envelopes.Keys.Where(index => !HasAudio(index)).ToList())
         {
-            Console.WriteLine("Note: the recording has no audio, so chord mode and the envelopes are ignored.");
-            useChords = false;
-            foreach (var index in envelopes.Keys.ToList())
+            if (useChords || !envelopes[index].IsNeutral)
             {
-                envelopes[index] = AdsrEnvelope.None;
+                Console.WriteLine($"Track {index}: its recording has no audio, so chord mode and the envelope are ignored.");
             }
+
+            envelopes[index] = AdsrEnvelope.None;
         }
 
         foreach (var (index, envelope) in envelopes.Where(entry => !entry.Value.IsNeutral))
@@ -297,10 +319,13 @@ public static class RenderPipeline
         }
 
         // Chord mode and envelopes need the sound mixed separately from the picture: notes overlap there
-        // (chords, release tails), which the clip-by-clip audio of the picture cannot do.
-        var audioMixer = useChords || envelopes.Values.Any(envelope => !envelope.IsNeutral)
-            ? new NoteAudioMixer(videoPath, videoInfo, sampleLibrary, renderer.CacheDirectory)
-            : null;
+        // (chords, release tails), which the clip-by-clip audio of the picture cannot do. One mixer per recording,
+        // shared by its tracks.
+        var audioMixers = recordings.ToDictionary(
+            entry => entry.Key,
+            entry => new NoteAudioMixer(
+                entry.Value.VideoPath, entry.Value.Info, entry.Value.Library, renderers[entry.Key].CacheDirectory));
+        NoteAudioMixer MixerOf(int trackIndex) => audioMixers[recordingOf[trackIndex]];
 
         // Chord mode plays every note; otherwise the sound follows the notes shown in the picture.
         List<NoteEvent> HeardNotes(int trackIndex, List<Segment> segments, List<NoteEvent> notes) => useChords
@@ -310,11 +335,12 @@ public static class RenderPipeline
                 .Select(segment => new NoteEvent(segment.Pitch!.Value, segment.StartSeconds, segment.EndSeconds, trackIndex, 0))
                 .ToList();
 
-        if (hiddenTracks.Count > 0 && !videoInfo.HasAudio)
+        foreach (var track in hiddenTracks.Where(track => !HasAudio(track.TrackIndex)))
         {
-            Console.WriteLine("Note: the recording has no audio, so the hidden tracks are silent.");
-            hiddenTracks.Clear();
+            Console.WriteLine($"Note: track {track.TrackIndex} is sound only, but its recording has no audio: it is silent.");
         }
+
+        hiddenTracks.RemoveAll(track => !HasAudio(track.TrackIndex));
 
         // Drums and hidden tracks are sound-only layers: the shown tracks are first rendered to a temporary file
         // and the layers are mixed under it afterwards.
@@ -325,13 +351,18 @@ public static class RenderPipeline
 
         // The clips of all shown tracks are rendered in one batch first: a clip shared by several tracks is rendered
         // once, and all workers stay busy until the last clip.
-        bool NeedsOwnMix(int trackIndex) => audioMixer is not null && (useChords || !envelopes[trackIndex].IsNeutral);
-        var clipBatch = renderer.PlanClips(shownTracks.Select(track => (IReadOnlyList<Segment>)track.Segments));
+        bool NeedsOwnMix(int trackIndex) => HasAudio(trackIndex) && (useChords || !envelopes[trackIndex].IsNeutral);
+        var clipBatches = shownTracks
+            .GroupBy(track => recordingOf[track.TrackIndex])
+            .Select(group => (Renderer: renderers[group.Key],
+                Batch: renderers[group.Key].PlanClips(group.Select(track => (IReadOnlyList<Segment>)track.Segments))))
+            .ToList();
+        var missingClipCount = clipBatches.Sum(entry => entry.Batch.MissingCount);
 
         // The steps of the progress bar. The weights are rough guesses of the seconds each step takes on a
         // 6-core PC (measured with 53 tracks), relative to the video length; only their ratio matters.
         var videoSeconds = shownTracks.Max(track => track.Segments.Count > 0 ? track.Segments[^1].EndSeconds : 0);
-        var clipStep = progress.AddStep("Rendering clips", 0.1 * clipBatch.MissingCount);
+        var clipStep = progress.AddStep("Rendering clips", 0.1 * missingClipCount);
         var pictureSteps = new Dictionary<int, RenderProgress.Step>();
         var soundSteps = new Dictionary<int, RenderProgress.Step>();
         foreach (var (trackIndex, _, _) in shownTracks)
@@ -365,8 +396,17 @@ public static class RenderPipeline
         var stepStopwatch = Stopwatch.StartNew();
         try
         {
+            // The recordings' clips one recording after the other; each one already keeps all workers busy.
             clipStep.Begin();
-            await renderer.RenderClipsAsync(clipBatch, cancellationToken, clipStep.Report);
+            var clipsDone = 0;
+            foreach (var (clipRenderer, batch) in clipBatches)
+            {
+                var before = clipsDone;
+                await clipRenderer.RenderClipsAsync(batch, cancellationToken, fraction =>
+                    clipStep.Report((before + fraction * batch.MissingCount) / Math.Max(1, missingClipCount)));
+                clipsDone += batch.MissingCount;
+            }
+
             clipStep.Complete();
 
             // Every path is known (and cleaned up in finally) before the first track starts.
@@ -417,6 +457,7 @@ public static class RenderPipeline
                     pictureStep.Begin();
                 }
 
+                var renderer = RendererOf(trackIndex);
                 VideoRenderer.RenderStats stats;
                 if (!NeedsOwnMix(trackIndex))
                 {
@@ -438,7 +479,7 @@ public static class RenderPipeline
                             soundStep.Begin();
                         }
 
-                        await audioMixer!.MixAsync(
+                        await MixerOf(trackIndex).MixAsync(
                             HeardNotes(trackIndex, segments, notes), segments[^1].EndSeconds,
                             useChords && settings.BalanceChordVolume, envelopes[trackIndex], mixPath, trackToken, Log);
                         soundStep.Report(0.7);
@@ -488,9 +529,13 @@ public static class RenderPipeline
                     .ToList();
                 combineStep!.Begin();
                 var combinedLength = shownTracks.Max(track => track.Segments.Count > 0 ? track.Segments[^1].EndSeconds : 0);
+                // Recordings with another frame rate are brought to the lead's, so the tiles stay in step.
+                var mixedFrameRates = shownTracks.Any(track =>
+                    recordings[recordingOf[track.TrackIndex]].Info.FpsRational != videoInfo.FpsRational);
                 await VideoCombiner.CombineAsync(
-                    trackVideoPaths, volumes, renderer.OutputWidth, renderer.OutputHeight, withoutLayersPath, cancellationToken,
-                    combinedLength, combineStep.Report, maxCombinedHeight);
+                    trackVideoPaths, volumes, leadRenderer.OutputWidth, leadRenderer.OutputHeight, withoutLayersPath,
+                    cancellationToken, combinedLength, combineStep.Report, maxCombinedHeight,
+                    mixedFrameRates ? videoInfo.FpsRational : null);
                 combineStep.Complete();
                 Console.WriteLine($"Combined in {stepStopwatch.Elapsed.TotalSeconds:0.#}s.");
             }
@@ -506,8 +551,7 @@ public static class RenderPipeline
                     layerSteps[trackIndex].Begin();
                     var layerPath = Path.Combine(cacheRoot, $"layer{trackIndex}_{Guid.NewGuid():N}.f32");
                     layerPaths.Add(layerPath);
-                    audioMixer ??= new NoteAudioMixer(videoPath, videoInfo, sampleLibrary, renderer.CacheDirectory);
-                    await audioMixer.MixAsync(
+                    await MixerOf(trackIndex).MixAsync(
                         HeardNotes(trackIndex, segments, notes), videoLength, useChords && settings.BalanceChordVolume,
                         envelopes[trackIndex], layerPath, cancellationToken);
                     layers.Add((layerPath, settings.TrackVolumes.GetValueOrDefault(trackIndex, 1.0)));
@@ -595,6 +639,9 @@ public static class RenderPipeline
             }
         }
     }
+
+    /// <summary>A recording read for a render: the video's full path and facts, and where each note is in it.</summary>
+    private sealed record LoadedRecording(string VideoPath, MediaInfo Info, NoteSampleLibrary Library);
 
     private static string ResolveBadAppleVideo(string path, string projectDirectory)
     {

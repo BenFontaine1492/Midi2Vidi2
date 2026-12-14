@@ -3,7 +3,7 @@
 import { computed, ref } from 'vue';
 import { mdiPlus } from '@mdi/js';
 import { formatShortTime } from '../lib/music';
-import { type Page, openSong, recordingSummary, song, songLength, state, uploadMidi, usableTracks } from '../store';
+import { type Page, openSong, recordingsAttention, song, songLength, state, uploadMidi, usableTracks } from '../store';
 
 const fileInput = ref<HTMLInputElement>();
 
@@ -12,7 +12,7 @@ const PAGES: { value: Page; title: string }[] = [
   { value: 'mixer', title: 'Mixer' },
   { value: 'sound', title: 'Sound' },
   { value: 'video', title: 'Video' },
-  { value: 'recording', title: 'Recording' },
+  { value: 'recording', title: 'Recordings' },
   { value: 'output', title: 'Output' },
 ];
 
@@ -53,7 +53,8 @@ async function onFile() {
           :class="{ active: state.page === page.value }" @click.prevent="state.page = page.value">
           {{ page.title }}
           <span v-if="page.value === 'output' && renderPercent !== null" class="mono badge">{{ renderPercent }} %</span>
-          <span v-if="page.value === 'recording' && !recordingSummary.ok" class="dot" :title="recordingSummary.text" />
+          <span v-if="page.value === 'recording' && recordingsAttention.length" class="dot"
+            :title="recordingsAttention.map(entry => `${entry.recording.name}: ${entry.facts.text}`).join('\n')" />
         </a>
       </nav>
       <span class="spacer" />

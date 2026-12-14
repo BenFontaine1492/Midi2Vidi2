@@ -6,7 +6,7 @@ import PreviewPanel from '../components/PreviewPanel.vue';
 import SettingRow from '../components/SettingRow.vue';
 import { uploadWithProgress } from '../lib/api';
 import { videoLayout } from '../lib/layout';
-import { loadVideoList, settings, shownTracks, state } from '../store';
+import { loadVideoList, settings, shownTracks, state, trackRecording } from '../store';
 
 const s = computed(() => settings());
 
@@ -19,10 +19,11 @@ const PREVIEW_SIZES = [
   { title: '480p', value: '480' }, { title: '720p', value: '720' }, { title: 'full size', value: '0' },
 ];
 
-// Size of the instrument recording, read from the video file itself.
+// Size of the recording that sets the tile size (the first shown track's), read from the video file itself.
 const source = ref<{ width: number; height: number } | null>(null);
 const recordingUrl = computed(() => {
-  const path = (s.value.videoPath || '').trim();
+  const lead = shownTracks.value[0] ? trackRecording(shownTracks.value[0]).recording : state.recordings[0];
+  const path = (lead?.videoPath || '').trim();
   return path ? `/api/recording?path=${encodeURIComponent(path)}` : '';
 });
 function onMetadata(event: Event) {

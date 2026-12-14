@@ -70,8 +70,18 @@ public static class NoteDetector
     private const int FrameSize = 1024;
     private const int Hop = 256;
     private const int YinWindow = 1024;
-    private const double MinFrequency = 30;
+
+    /// <summary>Lowest pitch looked for: below A0 (27.5 Hz), the lowest note of a piano.</summary>
+    private const double MinFrequency = 25;
+
+    /// <summary>
+    /// Highest pitch looked for while no higher note is expected. Searching higher everywhere makes bright tones
+    /// read as one of their overtones, so the limit is raised only when the notes walk up there (see <see cref="Pitch"/>).
+    /// </summary>
     private const double MaxFrequency = 2000;
+
+    /// <summary>The highest the limit is raised to: above C8 (4186 Hz), the highest note of a piano.</summary>
+    private const double MaxExpectedFrequency = 4500;
     private const double MinGapSeconds = 0.1;
 
     /// <param name="sensitivity">0..1; higher finds quieter notes but also more noise (0.5 = normal).</param>
@@ -108,7 +118,7 @@ public static class NoteDetector
         private readonly float[] audio;
         private readonly double sensitivity;
         private readonly CancellationToken cancellationToken;
-        private readonly Dictionary<(int Start, int End), double?> pitchCache = new();
+        private readonly Dictionary<(int Start, int End, int TauMin), double?> pitchCache = new();
         private readonly int minGapSamples = (int)(MinGapSeconds * SampleRate);
 
         public Analysis(float[] audio, double sensitivity, CancellationToken cancellationToken)
@@ -165,17 +175,19 @@ public static class NoteDetector
             var score = 0;
             var expected = 0;
             var lastSample = -1;
+            var unclearBeforeFirst = new List<Onset>();
 
             for (var index = start; index < main.Count; index++)
             {
                 var onset = main[index];
                 var end = index + 1 < main.Count ? main[index + 1].Sample : audio.Length;
-                var detected = Pitch(onset.Sample, end);
+                var detected = Pitch(onset.Sample, end, notes.Count > 0 ? expected : null);
 
                 if (notes.Count == 0)
                 {
                     if (detected is null)
                     {
+                        unclearBeforeFirst.Add(onset);
                         continue;
                     }
 
@@ -224,7 +236,7 @@ public static class NoteDetector
                     for (var gapIndex = 0; gapIndex < gap.Count && expected < pitch; gapIndex++)
                     {
                         var gapEnd = gapIndex + 1 < gap.Count ? gap[gapIndex + 1].Sample : onset.Sample;
-                        if (Pitch(gap[gapIndex].Sample, gapEnd) is double gapDetected
+                        if (Pitch(gap[gapIndex].Sample, gapEnd, expected) is double gapDetected
                             && Nearest(gapDetected, expected).Pitch == expected)
                         {
                             notes.Add(new DetectedNote(Seconds(gap[gapIndex].Sample), expected, "quiet attack"));
@@ -254,7 +266,47 @@ public static class NoteDetector
                 }
             }
 
+            AddUnclearFirstNotes(notes, unclearBeforeFirst, warnings);
             return (notes, score, warnings);
+        }
+
+        /// <summary>
+        /// The lowest notes of some instruments (a piano's A0, A#0) have so weak a fundamental that no pitch is heard,
+        /// so the walk only starts at the first clear note. Attacks just before it that keep the usual distance
+        /// between notes are taken as the semitones below it; anything else before it (a click, talking) is not.
+        /// </summary>
+        private void AddUnclearFirstNotes(List<DetectedNote> notes, List<Onset> unclearBeforeFirst, List<string> warnings)
+        {
+            var starts = notes.Where(note => note.StartSeconds is not null).Select(note => note.StartSeconds!.Value).ToList();
+            if (unclearBeforeFirst.Count == 0 || starts.Count < 3 || notes[0].StartSeconds is not double next)
+            {
+                return;
+            }
+
+            var gaps = starts.Zip(starts.Skip(1), (a, b) => b - a).Order().ToList();
+            var usualGap = gaps[gaps.Count / 2];
+            var pitch = notes[0].Pitch;
+            var added = new List<DetectedNote>();
+            for (var index = unclearBeforeFirst.Count - 1; index >= 0 && pitch > 0; index--)
+            {
+                var time = Seconds(unclearBeforeFirst[index].Sample);
+                if (Math.Abs(next - time - usualGap) > 0.35 * usualGap)
+                {
+                    break;
+                }
+
+                pitch--;
+                added.Add(new DetectedNote(time, pitch, "pitch unclear, before the first clear note"));
+                next = time;
+            }
+
+            if (added.Count > 0)
+            {
+                added.Reverse();
+                notes.InsertRange(0, added);
+                warnings.Add($"{added.Count} note(s) before {NoteNames.ToName(pitch + added.Count)} had no clear pitch; "
+                    + $"taken as {NoteNames.ToName(pitch)} and up: listen to them.");
+            }
         }
 
         /// <summary>The rounded pitch, or the same pitch class one octave up/down if that is closer to the expected note.</summary>
@@ -431,16 +483,21 @@ public static class NoteDetector
         }
 
         /// <summary>Median MIDI pitch (with fraction) of the steady part of a note, or null if it has no clear pitch.</summary>
-        private double? Pitch(int start, int end)
+        /// <param name="expected">The note expected here, if known: a high one raises the highest pitch looked for.</param>
+        private double? Pitch(int start, int end, int? expected = null)
         {
-            if (pitchCache.TryGetValue((start, end), out var cached))
+            // Up to a few semitones above the expected note, as the walk accepts notes up to 6 semitones higher.
+            var ceiling = expected is int note
+                ? Math.Clamp(440 * Math.Pow(2, (note + 7 - 69) / 12.0), MaxFrequency, MaxExpectedFrequency)
+                : MaxFrequency;
+            var tauMax = (int)(SampleRate / MinFrequency);
+            var tauMin = Math.Max(2, (int)(SampleRate / ceiling));
+            if (pitchCache.TryGetValue((start, end, tauMin), out var cached))
             {
                 return cached;
             }
 
             cancellationToken.ThrowIfCancellationRequested();
-            var tauMax = (int)(SampleRate / MinFrequency);
-            var tauMin = (int)(SampleRate / MaxFrequency);
             var needed = YinWindow + tauMax + 1;
 
             // Skip the attack (noisy) and stop before the next note.
@@ -473,7 +530,7 @@ public static class NoteDetector
                 }
             }
 
-            pitchCache[(start, end)] = result;
+            pitchCache[(start, end, tauMin)] = result;
             return result;
         }
 

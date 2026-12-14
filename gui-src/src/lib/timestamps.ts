@@ -92,5 +92,3 @@ export function parseTimestampValues(text: string): { values: number[]; error?: 
   }
   return { values };
 }
-
-export const countMissing = (text: string) => (text.match(/^\s*#\s*MISSING/gm) || []).length;

@@ -5,7 +5,7 @@ import {
   ENVELOPE_OFF, ENVELOPE_PRESETS, type Envelope, type Family, type TrackPreset,
   gmInstrumentName, isEnvelopeOff, sourceText, trackFamily, trackPreset,
 } from './lib/instruments';
-import { countMissing, parseTimestampValues } from './lib/timestamps';
+import { noteRows, parseTimestampDoc, parseTimestampValues } from './lib/timestamps';
 import { noteName } from './lib/music';
 
 // ---------- types ----------
@@ -18,6 +18,8 @@ export interface TrackSettings extends Envelope {
   volume: number;
   exclude: string;
   hidePicture: boolean;
+  /** Id of the recording this track plays from, or 'auto': the recording of its instrument family. */
+  recording: string;
   /** Set by hand: the automatic settings leave it alone. */
   volumeEdited?: boolean;
   envelopeEdited?: boolean;
@@ -38,9 +40,6 @@ export interface Settings {
   badApplify: boolean;
   badAppleVideoPath: string;
   outputName: string;
-  videoPath: string;
-  timestampsPath: string;
-  basePitch: number;
   previewStart: number;
   previewLength: number;
   selectedTrack: number | null;
@@ -76,6 +75,18 @@ export interface Track extends RawTrack {
   high: number;
 }
 
+/** An instrument recording: a video of every note played once, a semitone apart, and where each note starts. */
+export interface Recording {
+  id: string;
+  name: string;
+  /** Tracks of this family play from this recording when their recording is 'auto'. '' = only chosen by hand. */
+  instrument: Family | '';
+  videoPath: string;
+  timestampsPath: string;
+  /** MIDI pitch of the first recorded note. */
+  basePitch: number;
+}
+
 export interface Song {
   path: string;
   initialBpm: number;
@@ -103,20 +114,42 @@ const DEFAULTS: Omit<Settings, 'tracks'> = {
   transpose: 12, sampleOffset: 0.06, bpmOffset: 0, includeDrums: true, chords: false, balanceChords: false,
   volumePresets: true, envelopePresets: false,
   holdLastFrame: false, maxSplitScreenHeight: '1080', previewHeight: '240', badApplify: false,
-  badAppleVideoPath: 'assets/badapple.mp4', outputName: '',
-  videoPath: 'assets/notes.mp4', timestampsPath: 'assets/notesTimestamps.txt', basePitch: 62, previewStart: 0,
+  badAppleVideoPath: 'assets/badapple.mp4', outputName: '', previewStart: 0,
   previewLength: 10, selectedTrack: null,
 };
 
-const TRACK_DEFAULTS: TrackSettings = { use: false, transpose: 0, volume: 1, exclude: '', hidePicture: false, ...ENVELOPE_OFF };
+const TRACK_DEFAULTS: TrackSettings = {
+  use: false, transpose: 0, volume: 1, exclude: '', hidePicture: false, recording: 'auto', ...ENVELOPE_OFF,
+};
 
-/** The instrument recording is the same for every MIDI file, so it is stored once instead of per file. */
-const RECORDING_FIELDS = ['videoPath', 'timestampsPath', 'basePitch', 'badAppleVideoPath'] as const;
+/** The silhouette video is the same for every MIDI file, so it is stored once instead of per file. */
+const RECORDING_FIELDS = ['badAppleVideoPath'] as const;
 const RECORDING_KEY = 'midi2vidi:recording';
+/** The recordings are shared by all MIDI files. */
+const RECORDINGS_KEY = 'midi2vidi:recordings';
 const storageKey = (path: string) => 'midi2vidi:' + path;
 
 function readJson<T>(key: string): T | null {
   try { return JSON.parse(localStorage.getItem(key) || 'null') as T | null; } catch { return null; }
+}
+
+const newRecordingId = () => Math.random().toString(36).slice(2, 10);
+
+/**
+ * The saved recordings. The first time, the single recording of earlier versions (or the bundled one) becomes the
+ * "Default" recording.
+ */
+function loadRecordings(): { list: Recording[]; selected: string } {
+  const saved = readJson<{ list: Recording[]; selected: string }>(RECORDINGS_KEY);
+  if (saved?.list?.length) return saved;
+  const old = readJson<{ videoPath?: string; timestampsPath?: string; basePitch?: number }>(RECORDING_KEY) || {};
+  const first: Recording = {
+    id: newRecordingId(), name: 'Default', instrument: '',
+    videoPath: old.videoPath ?? 'assets/notes.mp4',
+    timestampsPath: old.timestampsPath ?? 'assets/notesTimestamps.txt',
+    basePitch: old.basePitch ?? 62,
+  };
+  return { list: [first], selected: first.id };
 }
 
 function loadSettings(path: string): Settings {
@@ -129,7 +162,15 @@ function loadSettings(path: string): Settings {
 /** The loaded song. Shallow: its tracks hold millions of notes, which must not become reactive. */
 export const song = shallowRef<Song | null>(null);
 
+const savedRecordings = loadRecordings();
+
 export const state = reactive({
+  /** All instrument recordings; the first one is the default for tracks no recording matches. */
+  recordings: savedRecordings.list,
+  /** The recording open on the Recordings page. */
+  selectedRecording: savedRecordings.selected,
+  /** Saved text of each timestamps file, by path (null = could not be read), for the facts of every recording. */
+  timestampTexts: {} as Record<string, string | null | undefined>,
   page: (localStorage.getItem('midi2vidi:page') as Page) || 'arrange',
   files: [] as string[],
   videos: [] as string[],
@@ -149,13 +190,16 @@ export const state = reactive({
   runStartedAt: 0,
   notice: '',
   confirm: null as { message: string; resolve: (ok: boolean) => void } | null,
-  /** The instrument recording's timestamps file, as edited on the Recording page. */
+  /** The selected recording's timestamps file, as edited on the Recordings page. */
   timestamps: { text: '', dirty: false, loadedPath: null as string | null, message: '' },
   /** Bumped when a render starts, so players of finished files let go of them. */
   releaseCounter: 0,
 });
 
 watch(() => state.page, page => localStorage.setItem('midi2vidi:page', page));
+watch(() => [state.recordings, state.selectedRecording], () => {
+  localStorage.setItem(RECORDINGS_KEY, JSON.stringify({ list: state.recordings, selected: state.selectedRecording }));
+}, { deep: true, immediate: true }); // immediate: a recording taken over from an earlier version is kept
 watch(() => state.autoPreview, on => {
   localStorage.setItem('midi2vidi:autoPreview', String(on));
   if (on) schedulePreview();
@@ -249,21 +293,116 @@ export const previewWindowText = computed(() => {
   return `${formatTime(start)} – ${formatTime(Math.min(songLength.value, start + previewSeconds.value))}`;
 });
 
-/** Summary of the instrument recording for the Recording tab: ok, or what needs attention. */
-export const recordingSummary = computed(() => {
-  const text = state.timestamps.text;
-  const { values, error } = parseTimestampValues(text);
-  const current = state.settings;
-  if (!(current?.videoPath || '').trim()) return { ok: false, text: 'Choose a video' };
-  if (error) return { ok: false, text: 'Timestamps have an error' };
-  if (!values.length) return { ok: false, text: 'No timestamps yet' };
-  const base = Math.round(current?.basePitch ?? 62);
-  const missing = countMissing(text);
-  let summary = `${noteName(base)} – ${noteName(base + values.length - 1)} · ${values.length} notes`;
-  if (missing) return { ok: false, text: `${summary} · ${missing} missing` };
-  if (state.timestamps.dirty) return { ok: false, text: `${summary} · not saved` };
-  return { ok: true, text: summary };
+// ---------- recordings ----------
+
+/** The recording open on the Recordings page (there is always at least one). */
+export const currentRecording = computed(() =>
+  state.recordings.find(r => r.id === state.selectedRecording) || state.recordings[0]);
+
+/** The text of a recording's timestamps: the one being edited for the open recording, else the saved file. */
+function timestampText(recording: Recording): string | null | undefined {
+  const ts = state.timestamps;
+  const path = recording.timestampsPath.trim();
+  if (recording.id === currentRecording.value?.id && ts.loadedPath === path) return ts.text;
+  return state.timestampTexts[path];
+}
+
+export interface RecordingFacts {
+  /** Lowest and highest recorded pitch (count notes a semitone apart); count 0 = no timestamps yet. */
+  low: number;
+  high: number;
+  count: number;
+  /** Pitches whose start time is still missing. */
+  missing: number[];
+  error: string;
+  /** ok, or what needs attention, in a few words. */
+  ok: boolean;
+  text: string;
+}
+
+/** What a recording covers and whether it is ready, from its timestamps. */
+export function recordingFacts(recording: Recording): RecordingFacts {
+  const base = Math.round(recording.basePitch || 0);
+  const facts: RecordingFacts = { low: base, high: base - 1, count: 0, missing: [], error: '', ok: false, text: '' };
+  const text = timestampText(recording);
+  if (!recording.videoPath.trim()) return { ...facts, text: 'Choose a video' };
+  if (!recording.timestampsPath.trim()) return { ...facts, text: 'Choose a timestamps file' };
+  if (text === undefined) return { ...facts, text: 'Reading the timestamps…' };
+  if (text === null) return { ...facts, text: 'No timestamps yet' };
+  const rows = noteRows(parseTimestampDoc(text));
+  facts.count = rows.length;
+  facts.high = base + rows.length - 1;
+  facts.missing = rows.flatMap((row, index) => row.status === 'missing' ? [base + index] : []);
+  facts.error = parseTimestampValues(text).error || '';
+  const dirty = recording.id === currentRecording.value?.id && state.timestamps.dirty;
+  if (facts.error) return { ...facts, text: 'Timestamps have an error' };
+  if (!rows.length) return { ...facts, text: 'No timestamps yet' };
+  const range = `${noteName(facts.low)} – ${noteName(facts.high)} · ${rows.length} notes`;
+  if (facts.missing.length) return { ...facts, text: `${range} · ${facts.missing.length} missing` };
+  if (dirty) return { ...facts, text: `${range} · not saved` };
+  return { ...facts, ok: true, text: range };
+}
+
+/** Summary of the open recording for the Recordings page: ok, or what needs attention. */
+export const recordingSummary = computed(() =>
+  currentRecording.value ? recordingFacts(currentRecording.value) : { ok: false, text: 'Add a recording' });
+
+/** The recording a track plays from, and why: chosen by hand, matched by its instrument family, or the default. */
+export function trackRecording(track: Track): { recording: Recording | null; auto: boolean; reason: string } {
+  const choice = state.settings?.tracks[track.index]?.recording;
+  if (choice && choice !== 'auto') {
+    const chosen = state.recordings.find(r => r.id === choice);
+    if (chosen) return { recording: chosen, auto: false, reason: 'chosen by hand' };
+  }
+  const match = state.recordings.find(r => r.instrument && r.instrument === track.family);
+  if (match) return { recording: match, auto: true, reason: `matches ${track.family.toLowerCase()}` };
+  return { recording: state.recordings[0] || null, auto: true, reason: 'default, no recording matches' };
+}
+
+/** Recordings the used tracks of the open song play from that need attention, for the dot on the tab. */
+export const recordingsAttention = computed(() => {
+  const needed = new Set(usedTracks.value.filter(t => !t.drumOnly).map(t => trackRecording(t).recording));
+  if (currentRecording.value) needed.add(currentRecording.value);
+  return [...needed].filter((r): r is Recording => !!r)
+    .map(r => ({ recording: r, facts: recordingFacts(r) })).filter(entry => !entry.facts.ok);
 });
+
+/** Reads the timestamps file of every recording that has not been read yet. */
+async function loadTimestampTexts() {
+  const paths = new Set(state.recordings.map(r => r.timestampsPath.trim()).filter(Boolean));
+  await Promise.all([...paths].filter(path => !(path in state.timestampTexts)).map(async path => {
+    state.timestampTexts[path] = undefined; // being read: not asked for again meanwhile
+    try {
+      const result = await api<{ text: string; exists: boolean }>(`/api/timestamps?path=${encodeURIComponent(path)}`);
+      state.timestampTexts[path] = result.exists ? result.text : null;
+    } catch {
+      state.timestampTexts[path] = null;
+    }
+  }));
+}
+watch(() => state.recordings.map(r => r.timestampsPath.trim()).join('\n'), loadTimestampTexts);
+
+export function addRecording(): Recording {
+  const recording: Recording = {
+    id: newRecordingId(), name: `Recording ${state.recordings.length + 1}`, instrument: '',
+    videoPath: '', timestampsPath: '', basePitch: 60,
+  };
+  state.recordings.push(recording);
+  return recording;
+}
+
+/** Removes a recording; tracks that played from it go back to automatic. The last recording cannot be removed. */
+export function removeRecording(id: string) {
+  if (state.recordings.length <= 1) return;
+  state.recordings.splice(state.recordings.findIndex(r => r.id === id), 1);
+  if (state.selectedRecording === id) state.selectedRecording = state.recordings[0].id;
+}
+
+/** The default recording is the first one: it plays every track whose instrument no recording matches. */
+export function makeDefaultRecording(id: string) {
+  const index = state.recordings.findIndex(r => r.id === id);
+  if (index > 0) state.recordings.unshift(...state.recordings.splice(index, 1));
+}
 
 // ---------- automatic settings ----------
 
@@ -417,7 +556,7 @@ export async function uploadMidi(file: File) {
   }
 }
 
-/** Back to the defaults for this file; the instrument recording is shared by all files, so it is kept. */
+/** Back to the defaults for this file; the recordings are shared by all files, so they are kept. */
 export async function resetSongSettings() {
   if (!song.value || !state.settings) return;
   const recording = Object.fromEntries(RECORDING_FIELDS.map(key => [key, state.settings![key]]));
@@ -426,12 +565,17 @@ export async function resetSongSettings() {
   schedulePreview();
 }
 
-// ---------- timestamps of the instrument recording ----------
+// ---------- timestamps of the open recording ----------
 
 export async function loadTimestamps(force = false) {
-  const path = (state.settings?.timestampsPath || '').trim();
+  const path = (currentRecording.value?.timestampsPath || '').trim();
   const ts = state.timestamps;
-  if (!path || (!force && (ts.dirty || path === ts.loadedPath))) return;
+  if (!path) {
+    // A new recording without a file yet: start empty.
+    if (force || !ts.dirty) Object.assign(ts, { text: '', dirty: false, loadedPath: null, message: '' });
+    return;
+  }
+  if (!force && (ts.dirty || path === ts.loadedPath)) return;
   try {
     const result = await api<{ text: string; exists: boolean }>(`/api/timestamps?path=${encodeURIComponent(path)}`);
     ts.text = result.text;
@@ -445,12 +589,13 @@ export async function loadTimestamps(force = false) {
 }
 
 export async function saveTimestamps() {
-  const path = (settings().timestampsPath || '').trim();
+  const path = (currentRecording.value?.timestampsPath || '').trim();
   const ts = state.timestamps;
   try {
     const result = await postJson<{ path: string; count: number }>('/api/timestamps', { path, text: ts.text });
     ts.dirty = false;
     ts.loadedPath = path;
+    state.timestampTexts[path] = ts.text;
     ts.message = `Saved ${result.count} notes to ${result.path}.`;
     schedulePreview();
   } catch (error) {
@@ -469,6 +614,11 @@ export function renderProblem(): string | null {
   for (const track of tracks) {
     if (parseExclusions(trackSettings(track.index).exclude) === null) {
       return `${track.name}: unknown note in "Exclude notes". Use names like G3, F#2 or Bb.`;
+    }
+    if (track.drumOnly) continue;
+    const { recording } = trackRecording(track);
+    if (!recording?.videoPath.trim() || !recording.timestampsPath.trim()) {
+      return `${track.name}: its recording "${recording?.name ?? ''}" has no video or timestamps file yet (Recordings page).`;
     }
   }
   if (song.value.initialBpm + state.settings.bpmOffset <= 0) return 'The tempo change makes the tempo 0 or less.';
@@ -494,15 +644,16 @@ function buildRequest(preview: boolean) {
     badAppleVideoPath: s.badAppleVideoPath,
     previewLength: previewSeconds.value,
     outputName: s.outputName,
-    videoPath: s.videoPath,
-    timestampsPath: s.timestampsPath,
-    basePitch: Math.round(s.basePitch),
     tracks: usedTracks.value.map(track => {
       const t = trackSettings(track.index);
+      const recording = trackRecording(track).recording;
       return {
         index: track.index, transpose: Math.round(Number(t.transpose) || 0), volume: Number(t.volume), exclude: t.exclude,
         attack: t.attack / 1000, decay: t.decay / 1000, sustain: t.sustain / 100, release: t.release / 1000,
         hidePicture: !!t.hidePicture,
+        videoPath: recording?.videoPath.trim(),
+        timestampsPath: recording?.timestampsPath.trim(),
+        basePitch: recording ? Math.round(recording.basePitch) : undefined,
       };
     }),
   };
@@ -643,6 +794,7 @@ export const failureText = computed(() => {
 // ---------- start ----------
 
 export async function start() {
+  loadTimestampTexts();
   await Promise.all([loadFileList().catch(error => notify((error as Error).message)), loadVideoList()]);
   pollStatus();
 }
