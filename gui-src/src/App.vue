@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted } from 'vue';
+import { mdiPiano } from '@mdi/js';
 import AppHeader from './components/AppHeader.vue';
 import ArrangePage from './pages/ArrangePage.vue';
+import KeysPage from './pages/KeysPage.vue';
 import MixerPage from './pages/MixerPage.vue';
 import OutputPage from './pages/OutputPage.vue';
 import RecordingPage from './pages/RecordingPage.vue';
@@ -31,9 +33,17 @@ onBeforeUnmount(() => window.removeEventListener('resize', fitToWindow));
 
 const PAGES = {
   arrange: ArrangePage, mixer: MixerPage, sound: SoundPage, video: VideoPage, recording: RecordingPage, output: OutputPage,
+  keys: KeysPage,
 };
+
+/** The page the keys page goes back to. */
+let pageBeforeKeys: typeof state.page = 'arrange';
+function openKeys() {
+  pageBeforeKeys = state.page;
+  state.page = 'keys';
+}
 /** Recording and Output also work without a song; the other pages need one. */
-const needsSong = computed(() => !['recording', 'output'].includes(state.page));
+const needsSong = computed(() => !['recording', 'output', 'keys'].includes(state.page));
 
 const noticeOpen = computed({
   get: () => !!state.notice,
@@ -50,11 +60,15 @@ function answer(ok: boolean) {
   <v-app>
     <AppHeader />
     <main class="main">
-      <component :is="PAGES[state.page]" v-if="state.settings && (song || !needsSong)" />
+      <KeysPage v-if="state.page === 'keys'" @close="state.page = pageBeforeKeys" />
+      <component :is="PAGES[state.page]" v-else-if="state.settings && (song || !needsSong)" />
       <div v-else-if="!state.loading" class="empty muted">
         {{ state.songError ? 'The MIDI file could not be read.' : state.files.length ? 'Choose a MIDI file.' : 'Add a MIDI file to begin.' }}
       </div>
     </main>
+    <button v-if="state.page !== 'keys'" class="corner" type="button" aria-label="Keys" @click="openKeys">
+      <v-icon :icon="mdiPiano" size="12" />
+    </button>
 
     <v-dialog :model-value="!!state.confirm" max-width="440" persistent>
       <v-card class="pa-2">
@@ -81,4 +95,10 @@ function answer(ok: boolean) {
 .main { background: var(--m-bg); flex: 1; min-height: 0; overflow: hidden; }
 .main > * { height: 100%; }
 .empty { padding: 48px 24px; text-align: center; }
+.corner {
+  position: fixed; left: 4px; bottom: 4px; z-index: 5; width: 18px; height: 18px; padding: 0; border: 0;
+  display: flex; align-items: center; justify-content: center; background: transparent; color: var(--m-faint);
+  opacity: 0.25; cursor: pointer; transition: opacity 0.2s;
+}
+.corner:hover { opacity: 0.9; }
 </style>

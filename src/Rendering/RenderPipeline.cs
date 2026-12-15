@@ -318,9 +318,11 @@ public static class RenderPipeline
             Console.WriteLine($"Track {index} envelope: {envelope}.");
         }
 
-        // Chord mode and envelopes need the sound mixed separately from the picture: notes overlap there
-        // (chords, release tails), which the clip-by-clip audio of the picture cannot do. One mixer per recording,
-        // shared by its tracks.
+        bool LoopsHeldNotes(int trackIndex) => settings.LoopedTracks.Contains(trackIndex) && HasAudio(trackIndex);
+
+        // Chord mode, envelopes and looped notes need the sound mixed separately from the picture: notes overlap there
+        // (chords, release tails) or outlast their recording (loops), which the clip-by-clip audio of the picture
+        // cannot do. One mixer per recording, shared by its tracks.
         var audioMixers = recordings.ToDictionary(
             entry => entry.Key,
             entry => new NoteAudioMixer(
@@ -351,7 +353,8 @@ public static class RenderPipeline
 
         // The clips of all shown tracks are rendered in one batch first: a clip shared by several tracks is rendered
         // once, and all workers stay busy until the last clip.
-        bool NeedsOwnMix(int trackIndex) => HasAudio(trackIndex) && (useChords || !envelopes[trackIndex].IsNeutral);
+        bool NeedsOwnMix(int trackIndex) =>
+            HasAudio(trackIndex) && (useChords || !envelopes[trackIndex].IsNeutral || LoopsHeldNotes(trackIndex));
         var clipBatches = shownTracks
             .GroupBy(track => recordingOf[track.TrackIndex])
             .Select(group => (Renderer: renderers[group.Key],
@@ -481,7 +484,8 @@ public static class RenderPipeline
 
                         await MixerOf(trackIndex).MixAsync(
                             HeardNotes(trackIndex, segments, notes), segments[^1].EndSeconds,
-                            useChords && settings.BalanceChordVolume, envelopes[trackIndex], mixPath, trackToken, Log);
+                            useChords && settings.BalanceChordVolume, envelopes[trackIndex], mixPath, trackToken, Log,
+                            LoopsHeldNotes(trackIndex));
                         soundStep.Report(0.7);
                         await NoteAudioMixer.MuxAsync(pictureOnlyPath, mixPath, trackOutputPath, trackToken);
                         soundStep.Complete();
@@ -553,7 +557,7 @@ public static class RenderPipeline
                     layerPaths.Add(layerPath);
                     await MixerOf(trackIndex).MixAsync(
                         HeardNotes(trackIndex, segments, notes), videoLength, useChords && settings.BalanceChordVolume,
-                        envelopes[trackIndex], layerPath, cancellationToken);
+                        envelopes[trackIndex], layerPath, cancellationToken, loopHeldNotes: LoopsHeldNotes(trackIndex));
                     layers.Add((layerPath, settings.TrackVolumes.GetValueOrDefault(trackIndex, 1.0)));
                     layerSteps[trackIndex].Complete();
                 }

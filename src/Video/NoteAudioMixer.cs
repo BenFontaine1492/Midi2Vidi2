@@ -28,6 +28,9 @@ public sealed class NoteAudioMixer
     /// </summary>
     private readonly ConcurrentDictionary<int, Lazy<Task<float[]>>> loadedAudio = new();
 
+    /// <summary>The sustain loop of every recorded note (null: nothing to loop), found once and shared like the audio.</summary>
+    private readonly ConcurrentDictionary<int, Lazy<SustainLoop?>> sustainLoops = new();
+
     public NoteAudioMixer(string sourceVideoPath, MediaInfo sourceInfo, NoteSampleLibrary sampleLibrary, string cacheDirectory)
     {
         this.sourceVideoPath = sourceVideoPath;
@@ -45,10 +48,15 @@ public sealed class NoteAudioMixer
     /// Make notes quieter by 1/sqrt(number of notes sounding together), so chords are about as loud as single notes.
     /// </param>
     /// <param name="envelope">Volume shape of each note; its release continues after the note ends.</param>
+    /// <param name="loopHeldNotes">
+    /// A note held longer than its recording sounds repeats a steady part of the recording (<see cref="SustainLoop"/>)
+    /// instead of falling silent.
+    /// </param>
     /// <param name="log">Where to write the summary lines (default: the console).</param>
     public async Task MixAsync(
         IReadOnlyList<NoteEvent> notes, double lengthSeconds, bool balanceVolume, AdsrEnvelope envelope,
-        string rawOutputPath, CancellationToken cancellationToken = default, Action<string>? log = null)
+        string rawOutputPath, CancellationToken cancellationToken = default, Action<string>? log = null,
+        bool loopHeldNotes = false)
     {
         log ??= line => Console.WriteLine(line);
         var totalFrames = FrameAlignedSampleIndex(lengthSeconds);
@@ -73,10 +81,19 @@ public sealed class NoteAudioMixer
 
         var audioBySample = await LoadSampleAudioAsync(placedNotes.Select(note => note.Sample).Distinct().ToList(), cancellationToken);
 
-        // A note is held until it ends, then its release follows; the recording running out stops it earlier.
+        // Notes held past the sounding part of their recording repeat its sustain loop, when looping is on.
+        var loops = placedNotes
+            .Select(note => loopHeldNotes ? SustainLoopOf(note.Sample, audioBySample[note.Sample.SampleIndex]) : null)
+            .Select((loop, index) => loop is not null && placedNotes[index].End - placedNotes[index].Start > loop.End ? loop : null)
+            .ToList();
+
+        // A note is held until it ends, then its release follows; the recording running out stops it earlier,
+        // unless the note loops.
         var releaseFrames = (long)Math.Round(envelope.EffectiveReleaseSeconds * SampleRate);
         var recordingEnds = placedNotes
-            .Select(note => note.Start + audioBySample[note.Sample.SampleIndex].Length / Channels)
+            .Select((note, index) => loops[index] is not null
+                ? long.MaxValue
+                : note.Start + audioBySample[note.Sample.SampleIndex].Length / Channels)
             .ToList();
         var heldEnds = placedNotes.Select((note, index) => Math.Min(note.End, recordingEnds[index])).ToList();
         var soundEnds = placedNotes.Select((note, index) => Math.Min(note.End + releaseFrames, recordingEnds[index])).ToList();
@@ -91,6 +108,7 @@ public sealed class NoteAudioMixer
         {
             var (sample, start, end) = placedNotes[noteIndex];
             var audio = audioBySample[sample.SampleIndex];
+            var loop = loops[noteIndex];
             var soundEnd = soundEnds[noteIndex];
             var from = Math.Max(start, 0);
             var to = Math.Min(soundEnd, totalFrames);
@@ -107,10 +125,18 @@ public sealed class NoteAudioMixer
                     (frame - from + 1) / fadeFrames,
                     (to - frame) / fadeFrames));
                 var gain = (float)(gains[noteIndex] * Math.Max(0, level) * cutFade);
-                var source = (frame - start) * Channels;
                 var target = frame * Channels;
-                mix[target] += audio[source] * gain;
-                mix[target + 1] += audio[source + 1] * gain;
+                if (loop is null)
+                {
+                    var source = (frame - start) * Channels;
+                    mix[target] += audio[source] * gain;
+                    mix[target + 1] += audio[source + 1] * gain;
+                }
+                else
+                {
+                    mix[target] += loop.Read(frame - start, 0) * gain;
+                    mix[target + 1] += loop.Read(frame - start, 1) * gain;
+                }
             }
         }
 
@@ -120,6 +146,12 @@ public sealed class NoteAudioMixer
         var description = balanceVolume ? "balanced volume" : "full volume per note";
         log($"Audio: {placedNotes.Count} note(s) mixed ({description}"
             + (envelope.IsNeutral ? ")." : $"; {envelope})."));
+        var loopedCount = loops.Count(loop => loop is not null);
+        if (loopedCount > 0)
+        {
+            log($"Audio: {loopedCount} note(s) held longer than their recording were looped.");
+        }
+
         if (unplayable > 0)
         {
             log($"Warning: {unplayable} note(s) had no recording and are silent.");
@@ -143,6 +175,11 @@ public sealed class NoteAudioMixer
             outputPath,
         }, cancellationToken);
     }
+
+    private SustainLoop? SustainLoopOf(NoteSample sample, float[] audio) =>
+        sustainLoops
+            .GetOrAdd(sample.SampleIndex, _ => new Lazy<SustainLoop?>(() => SustainLoop.Find(audio, Channels, SampleRate)))
+            .Value;
 
     private readonly record struct PlacedNote(NoteSample Sample, long Start, long End);
 

@@ -154,6 +154,8 @@ const formatEnvelope = (key: keyof Envelope, value: number) =>
         <v-btn size="small" variant="text" @click="envelopeOff">Turn off</v-btn>
         <v-btn size="small" variant="text" @click="envelopeForAll">Use for all tracks</v-btn>
       </div>
+      <v-checkbox v-model="s.loopHeld" label="Loop notes held longer than the recording"
+        title="Repeats a steady part at the end of the recorded note instead of falling silent. The picture keeps the last frame." />
     </div>
 
     <v-checkbox v-if="!columns && !track.drumOnly" v-model="s.hidePicture" label="Sound only (no picture)" />

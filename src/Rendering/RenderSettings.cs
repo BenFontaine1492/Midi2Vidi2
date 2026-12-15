@@ -89,6 +89,12 @@ public sealed class RenderSettings
 
     public AdsrEnvelope EnvelopeFor(int trackIndex) => TrackEnvelopes.GetValueOrDefault(trackIndex, Envelope);
 
+    /// <summary>
+    /// Tracks whose notes, when held longer than their recording sounds, repeat a steady part of the recording
+    /// instead of falling silent. The picture keeps the last frame meanwhile.
+    /// </summary>
+    public HashSet<int> LoopedTracks { get; } = new();
+
     /// <summary>When set, only this part of the song (in seconds of the finished video) is rendered.</summary>
     public double? PreviewStartSeconds { get; set; }
 

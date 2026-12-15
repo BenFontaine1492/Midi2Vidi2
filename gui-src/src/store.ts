@@ -10,7 +10,7 @@ import { noteName } from './lib/music';
 
 // ---------- types ----------
 
-export type Page = 'arrange' | 'mixer' | 'sound' | 'video' | 'recording' | 'output';
+export type Page = 'arrange' | 'mixer' | 'sound' | 'video' | 'recording' | 'output' | 'keys';
 
 export interface TrackSettings extends Envelope {
   use: boolean;
@@ -18,6 +18,8 @@ export interface TrackSettings extends Envelope {
   volume: number;
   exclude: string;
   hidePicture: boolean;
+  /** Notes held longer than the recording sounds repeat a steady part of it instead of falling silent. */
+  loopHeld?: boolean;
   /** Id of the recording this track plays from, or 'auto': the recording of its instrument family. */
   recording: string;
   /** Set by hand: the automatic settings leave it alone. */
@@ -119,7 +121,7 @@ const DEFAULTS: Omit<Settings, 'tracks'> = {
 };
 
 const TRACK_DEFAULTS: TrackSettings = {
-  use: false, transpose: 0, volume: 1, exclude: '', hidePicture: false, recording: 'auto', ...ENVELOPE_OFF,
+  use: false, transpose: 0, volume: 1, exclude: '', hidePicture: false, loopHeld: false, recording: 'auto', ...ENVELOPE_OFF,
 };
 
 /** The silhouette video is the same for every MIDI file, so it is stored once instead of per file. */
@@ -196,7 +198,7 @@ export const state = reactive({
   releaseCounter: 0,
 });
 
-watch(() => state.page, page => localStorage.setItem('midi2vidi:page', page));
+watch(() => state.page, page => { if (page !== 'keys') localStorage.setItem('midi2vidi:page', page); });
 watch(() => [state.recordings, state.selectedRecording], () => {
   localStorage.setItem(RECORDINGS_KEY, JSON.stringify({ list: state.recordings, selected: state.selectedRecording }));
 }, { deep: true, immediate: true }); // immediate: a recording taken over from an earlier version is kept
@@ -650,6 +652,7 @@ function buildRequest(preview: boolean) {
       return {
         index: track.index, transpose: Math.round(Number(t.transpose) || 0), volume: Number(t.volume), exclude: t.exclude,
         attack: t.attack / 1000, decay: t.decay / 1000, sustain: t.sustain / 100, release: t.release / 1000,
+        loopHeldNotes: !!t.loopHeld,
         hidePicture: !!t.hidePicture,
         videoPath: recording?.videoPath.trim(),
         timestampsPath: recording?.timestampsPath.trim(),

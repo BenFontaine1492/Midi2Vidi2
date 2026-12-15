@@ -232,13 +232,16 @@ public static class GuiServer
             return Results.File(fullPath, contentType, enableRangeProcessing: true);
         }));
 
-        // The sound of a recording as mono 16-bit samples, for drawing its waveform in the GUI.
-        app.MapGet("/api/recording-audio", async (string path, CancellationToken cancellationToken) =>
+        // The sound of a recording as 16-bit samples: by default mono at a low rate, for drawing its waveform in the
+        // GUI; rate and channels ask for better sound (interleaved).
+        app.MapGet("/api/recording-audio", async (string path, int? rate, int? channels, CancellationToken cancellationToken) =>
         {
             try
             {
                 var fullPath = ResolveProjectFile(path, projectDirectory);
-                var file = await RecordingAudioAsync(fullPath, projectDirectory, cancellationToken);
+                var file = await RecordingAudioAsync(
+                    fullPath, projectDirectory, Math.Clamp(rate ?? WaveformSampleRate, 8000, 48_000),
+                    Math.Clamp(channels ?? 1, 1, 2), cancellationToken);
                 return file is null
                     ? Results.BadRequest(new { error = "The video has no audio track." })
                     : Results.File(file, "application/octet-stream");
@@ -366,14 +369,17 @@ public static class GuiServer
     public const int WaveformSampleRate = 8000;
 
     /// <summary>
-    /// Extracts the sound of a video once as mono s16le at <see cref="WaveformSampleRate"/>, cached in
-    /// .cache/waveforms/ by path, size and date, so a changed file is read again. Null if it has no sound.
+    /// Extracts the sound of a video once as s16le, cached in .cache/waveforms/ by path, size, date and format, so a
+    /// changed file is read again. Null if it has no sound.
     /// </summary>
-    private static async Task<string?> RecordingAudioAsync(string videoPath, string projectDirectory, CancellationToken cancellationToken)
+    private static async Task<string?> RecordingAudioAsync(
+        string videoPath, string projectDirectory, int sampleRate, int channels, CancellationToken cancellationToken)
     {
         var info = new FileInfo(videoPath);
+        // The waveform format keeps its old key, so existing caches stay valid.
+        var format = channels == 1 ? $"{sampleRate}" : $"{sampleRate}x{channels}";
         var key = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
-            Encoding.UTF8.GetBytes($"{info.FullName}|{info.Length}|{info.LastWriteTimeUtc.Ticks}|{WaveformSampleRate}")))[..24];
+            Encoding.UTF8.GetBytes($"{info.FullName}|{info.Length}|{info.LastWriteTimeUtc.Ticks}|{format}")))[..24];
         var directory = Path.Combine(projectDirectory, ".cache", "waveforms");
         var cached = Path.Combine(directory, key + ".s16");
         if (File.Exists(cached)) return cached;
@@ -388,7 +394,7 @@ public static class GuiServer
         {
             await FFmpeg.RunAsync(new[]
             {
-                "-i", videoPath, "-vn", "-ac", "1", "-ar", WaveformSampleRate.ToString(FFmpeg.Invariant),
+                "-i", videoPath, "-vn", "-ac", channels.ToString(FFmpeg.Invariant), "-ar", sampleRate.ToString(FFmpeg.Invariant),
                 "-f", "s16le", temporary,
             }, cancellationToken);
             File.Move(temporary, cached, overwrite: true);
@@ -538,6 +544,7 @@ public sealed record TrackRequest(
     double Decay = 0,
     double Sustain = 1,
     double Release = 0,
+    bool LoopHeldNotes = false,
     bool HidePicture = false,
     string? VideoPath = null,
     string? TimestampsPath = null,
@@ -618,6 +625,11 @@ public sealed record RenderRequest(
             if (track.HidePicture)
             {
                 settings.HiddenTracks.Add(track.Index);
+            }
+
+            if (track.LoopHeldNotes)
+            {
+                settings.LoopedTracks.Add(track.Index);
             }
 
             if (!string.IsNullOrWhiteSpace(track.VideoPath) && !string.IsNullOrWhiteSpace(track.TimestampsPath))
